@@ -119,7 +119,8 @@ flowchart TB
 
 ### 4.5 `ContextBuilder`（AI 上下文事实包引擎）
 这是连接“固定底座”与“AI 即时分析”的核心胶水层，保证无论用内置 DeepSeek 还是本机 Codex/Antigravity，拿到的数据都同样准确、紧凑：
-- `build_market_context()`：最新大盘温度、主流板块涨跌与成交分布、当前持仓与双轨仓位使用率。
+- `build_market_context()`：最新大盘温度、主流板块涨跌与成交分布、**隔夜全球市场与汇率/大宗商品快照**、当前持仓与双轨仓位使用率。
+- `build_news_catalyst_context(sector_or_symbols?)`：近期国内财经政策时事、相关领域/行业新闻、标的池公告与用户/外部 Agent 补充事件，结合持仓与观察池列表打包，供宏观与催化综合分析使用。
 - `build_stock_context(symbol)`：
   - 基础信息与所属轨道/池状态
   - 最近 60 日关键量价统计（距 20/60 日高低点幅度、均线偏离度、近 5 日量能变化）
@@ -138,31 +139,34 @@ flowchart TB
   - `get_portfolio_status()`：分轨查看总仓位、轨道 A/B 配额、持仓及执行指导状态
   - `get_stock_context(symbol)`：获取某只股票的完整结构化事实包
   - `get_market_snapshot()`：获取最新大盘与板块热点快照
+  - `get_global_and_news_context(hours=48, symbol?)`：获取隔夜外盘/汇率/大宗商品数据及近期政策时事、行业与个股相关新闻流
   - `list_alerts(unread_only=True)`：获取最新触发的信号提示
   - `get_review_context(days=30, track?, symbol?)`：分轨获取待复盘的成交与计划对照数据
 - **回测与受控写入工具**（需经过 Pydantic 校验，且不跳过人工确认）：
   - `run_stock_backtest(symbol, rule_spec, start_date, end_date)`：直接调用系统内置单股回测引擎验证外部 Agent 提出的策略，返回客观指标与交易明细，供外部 Agent 与用户继续对话优化
   - `save_ai_analysis(symbol, source, topic, summary, key_points, risks)`：保存外部 Agent（标记如 `codex` / `antigravity`）的分析结论到数据库
+  - `save_news_and_macro_brief(source, title, global_drivers, affected_sectors, affected_symbols, summary, risks)`：保存结合新闻、时事、全球市场与相关领域动态生成的综合分析简报，供 Web 端“全球视野与新闻催化”功能区展示
   - `upsert_watchlist_item(symbol, track, stage, reason, tags)`：把外部 Agent 选出的股票加入对应轨道观察池并附上推荐理由
   - `submit_plan_draft(symbol, track, is_left_trial, entry_zone, stop_loss_price, relief_exit_rule, main_trailing_rule, rule_spec, rationale)`：提交策略计划草案（状态强制为 `DRAFT`，需用户在 Web 端核对锁定）
 
 #### 通道 B：Web 端内置 DeepSeek 快捷辅助 (`AIService`)
-- 在浏览器看图与盯盘时提供轻量即时问询：支持持仓去留快速核验、个股位置速览、已有策略草案微调与多轮追问。
-- 支持一键把结果存入 `ai_analyses` 表，与 Antigravity / Codex 的分析记录同页展示。
+- 在浏览器看图与盯盘时提供轻量即时问询：支持持仓去留快速核验、个股位置速览、已有策略草案微调、**外盘与新闻时事综合催化速析**与多轮追问。
+- 支持一键把结果存入 `ai_analyses` 或 `macro_news_briefs` 表，与 Antigravity / Codex 的分析记录同页展示。
 
 ---
 
 ## 5. 数据库表结构 (SQLite)
 
 1. `portfolio_settings`：总资金、轨道 A/B 仓位上限、默认轮询间隔。
-2. `market_snapshots`：按日期存储大盘环境指标与板块强弱 JSON。
-3. `watchlist_items`：股票代码、名称、所属轨道（A/B）、层级（observe/ready/holding）、入池理由、标签、更新时间。
-4. `stock_daily_bars` & `stock_financials`：本地缓存的日线行情与财务摘要。
-5. `trade_plans`：策略计划（轨道、状态 Draft/Locked/Active/Closed、入场条件与区间、仓位比例、止损价/逻辑止损、分批与移动止盈规则、`rule_spec_json` 结构化策略规格、关联 `conversation_id`、锁定时间）。
-6. `backtest_runs`：单股回测记录（股票代码、关联计划/草案 ID、入参 `rule_spec_json`、回测区间、汇总指标、逐笔交易明细 JSON、创建时间）。
-7. `trade_executions`：成交账本（代码、方向、价格、数量、手续费、关联 `plan_id`、来源 manual/csv_import、成交时间）。
-8. `alert_events`：信号提示流水（标的、信号类型、触发详情、触发时现价、是否已读）。
-9. `ai_conversations` & `ai_analyses`：多轮策略共创对话记录，以及沉淀的正式 AI 分析留档（来源 `deepseek` / `antigravity` / `codex`、分析主题、输入事实快照哈希、Markdown 结论与结构化要点 JSON）。
+2. `market_snapshots` & `global_market_snapshots`：按日期存储 A 股大盘环境指标与板块强弱，以及隔夜外盘（美股/中概/汇率/大宗商品）映射快照。
+3. `news_events` & `macro_news_briefs`：抓取或手工/外部 Agent 补充的财经时事、行业与个股新闻事件，以及结合全球市场与新闻生成的综合分析简报。
+4. `watchlist_items`：股票代码、名称、所属轨道（A/B）、层级（observe/ready/holding）、入池理由、标签、更新时间。
+5. `stock_daily_bars` & `stock_financials`：本地缓存的日线行情与财务摘要。
+6. `trade_plans`：策略计划（轨道、状态 Draft/Locked/Active/Closed、入场条件与区间、仓位比例、止损价/逻辑止损、分批与移动止盈规则、`rule_spec_json` 结构化策略规格、关联 `conversation_id`、锁定时间）。
+7. `backtest_runs`：单股回测记录（股票代码、关联计划/草案 ID、入参 `rule_spec_json`、回测区间、汇总指标、逐笔交易明细 JSON、创建时间）。
+8. `trade_executions`：成交账本（代码、方向、价格、数量、手续费、关联 `plan_id`、来源 manual/csv_import、成交时间）。
+9. `alert_events`：信号提示流水（标的、信号类型、触发详情、触发时现价、是否已读）。
+10. `ai_conversations` & `ai_analyses`：多轮策略共创对话记录，以及沉淀的正式 AI 分析留档（来源 `deepseek` / `antigravity` / `codex`、分析主题、输入事实快照哈希、Markdown 结论与结构化要点 JSON）。
 
 ---
 
