@@ -1,0 +1,41 @@
+# 环境变量与密钥（严禁提交）
+.env
+.env.*
+!.env.example
+
+# 个人交易数据、数据库与交割单（严禁提交）
+data/
+imports/
+exports/
+logs/
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.parquet
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+*.egg-info/
+
+# Frontend / Node
+node_modules/
+frontend/dist/
+frontend/.vite/
+*.local
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
