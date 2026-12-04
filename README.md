@@ -19,10 +19,12 @@
 ## 文档索引
 
 - [领域术语表 (CONTEXT)](./CONTEXT.md)
+- [仓库工程协作与 Vespera UI 规范 (AGENTS)](./AGENTS.md)
 - [产品需求文档 (PRD)](./docs/PRD.md)
 - [系统架构与模块设计](./docs/ARCHITECTURE.md)
 - [架构与产品决策记录 (ADR)](./docs/adr/)
 - [分阶段实施路线图](./docs/ROADMAP.md)
+- [GitHub Issues 规格与切片看板](https://github.com/yx222yx/ashare-copilot/issues)
 
 ## 隐私与公开仓库安全约定
 
