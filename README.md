@@ -18,8 +18,10 @@
 
 ## 文档索引
 
+- [领域术语表 (CONTEXT)](./CONTEXT.md)
 - [产品需求文档 (PRD)](./docs/PRD.md)
 - [系统架构与模块设计](./docs/ARCHITECTURE.md)
+- [架构与产品决策记录 (ADR)](./docs/adr/)
 - [分阶段实施路线图](./docs/ROADMAP.md)
 
 ## 隐私与公开仓库安全约定
