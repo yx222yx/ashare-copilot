@@ -15,3 +15,13 @@
   - **A 股大盘详情**：展示上证、深证、创业板、科创 50、沪深 300、中证 1000 等宽基指数实时表现与走势，以及两市成交额、涨跌家数分布、涨跌停数量等市场广度指标。
   - **行业/概念板块详情**：展示板块涨跌幅与资金净流入排行（严格保留 `SectorFlow.measure` 主力/全市场口径区分），支持展开查看板块领涨/领跌成分股，并一键跳转个股详情或加入 Track A / B 自选池。
   - **导航与接口**：扩展后端市场/板块详情缓存接口与前端 Vespera 导航入口（兼容 `390px` 窄屏与暗色/亮色主题）。
+
+- [ ] **新增按日期记录与查看的 AI 复盘文本档案模块**（[#13](https://github.com/yx222yx/ashare-copilot/issues/13)）
+  - **复盘档案存储**：新增按复盘日期（`review_date` / 周期类型）保存复盘摘要、核心偏离归因与完整 Markdown 正文的持久化模型和 CRUD API，兼容 Antigravity / Codex / DeepSeek 与人工批注。
+  - **MCP 工具回写**：在 `mcp_server.py` 新增复盘保存/查询工具（如 `save_trade_review`、`list_trade_reviews`），外部 Agent 读取 `get_review_context` 分析完后可直接存档当日/周期复盘。
+  - **按日期浏览界面**：在页面按日期分组/日历检索与渲染复盘全文，支持筛选来源及触发 DeepSeek 生成复盘草稿。
+
+- [ ] **新增可视化与 Agent 协同的策略设计与管理模块**（[#14](https://github.com/yx222yx/ashare-copilot/issues/14)）
+  - **策略库与版本化模型**：将当前前端硬编码的 `BACKTEST_PRESETS` 升级为持久化的跨标的策略定义库（适用轨道、核心思路、结构化 `StrategyRuleSpec`、来源与变更说明）。
+  - **页面可视化策略设计**：提供独立的策略设计与管理页，可在页面上新建/复制/编辑策略规则节点与四线风控参数，并一键套用到单股回测或个股交易计划草案。
+  - **外部 Agent 双向同步**：暴露 MCP 策略读写工具（如 `list_strategy_templates`、`upsert_strategy_template`），通过外部 Agent 调整好策略参数后可在 Web 页面直接查看与验证。
