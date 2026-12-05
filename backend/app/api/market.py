@@ -1,15 +1,20 @@
 from typing import Annotated, TypeVar
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, Path, Query, Response
 
 from app.api.dependencies import SYMBOL_PATTERN, Cache, StockSymbol
 from app.api.dependencies import get_market_cache as get_market_cache
 from app.context.router import router as context_router
-from app.providers.base import DailyBar, FinancialSummary, GlobalMarket, MarketOverview, NewsItem, StockQuote
+from app.providers.base import (
+    DailyBar, FinancialSummary, GlobalMarket, MarketOverview, NewsItem, SectorDetail, SectorFlow, SectorKind, SectorOrder,
+    StockQuote,
+)
 from app.providers.cache_service import CacheResult
 
 market_router = APIRouter(prefix="/api")
 T = TypeVar("T")
+IndexCode = Annotated[str, Path(pattern=r"^(?:sh|sz)[0-9]{6}$")]
+SectorCode = Annotated[str, Path(pattern=r"^[A-Za-z0-9_]+$")]
 
 
 def respond(result: CacheResult[T], response: Response) -> T:
@@ -25,6 +30,30 @@ def health() -> dict[str, str]:
 @market_router.get("/market/overview")
 def overview(cache: Cache, response: Response, refresh: bool = False) -> MarketOverview:
     return respond(cache.overview(refresh), response)
+
+
+@market_router.get("/market/indices/{index_code}/bars")
+def index_bars(
+    index_code: IndexCode, cache: Cache, response: Response,
+    days: Annotated[int, Query(ge=1, le=1000)] = 120, refresh: bool = False,
+) -> list[DailyBar]:
+    return respond(cache.index_bars(index_code, days, refresh), response)
+
+
+@market_router.get("/market/sectors")
+def sectors(
+    cache: Cache, response: Response, kind: SectorKind = "industry",
+    limit: Annotated[int, Query(ge=1, le=100)] = 30, refresh: bool = False,
+) -> list[SectorFlow]:
+    return respond(cache.sectors(kind, limit, refresh), response)
+
+
+@market_router.get("/market/sectors/{code}/constituents")
+def sector_detail(
+    code: SectorCode, cache: Cache, response: Response, kind: SectorKind = "industry", name: str = "",
+    limit: Annotated[int, Query(ge=1, le=100)] = 30, refresh: bool = False, order: SectorOrder = "desc",
+) -> SectorDetail:
+    return respond(cache.sector_detail(code, kind, name, limit, refresh, order=order), response)
 
 
 @market_router.get("/market/global")

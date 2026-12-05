@@ -12,6 +12,7 @@ import type {
   PlanRead,
   StockQuote,
   StrategyRuleSpec,
+  StrategyTemplateRead,
   Track,
   WatchlistRead,
 } from "../types/api";
@@ -23,46 +24,21 @@ import { StockKlineChart } from "../components/StockKlineChart";
 interface StockDetailPageProps {
   symbol: string;
   theme: "light" | "dark";
+  initialStrategyId?: number | null;
   onSwitchSymbol: (symbol: string) => void;
 }
 
-const BACKTEST_PRESETS: Array<{ name: string; spec: StrategyRuleSpec }> = [
-  {
-    name: "MA20 右侧站稳 + 两段止盈",
-    spec: {
-      entry_rules: [
-        { type: "close_gt_ma", period: 20 },
-        { type: "volume_gt_ma_vol", period: 5, multiplier: 1.2 },
-      ],
-      stop_loss: { type: "pct_below_entry", pct: 8 },
-      relief_exit: { target_pct_above_entry: 8, reduce_ratio: 0.25 },
-      core_exit: { type: "trailing_drawdown_pct", pct: 10 },
-    },
-  },
-  {
-    name: "MA5/MA10 金叉 + 破20日线退出",
-    spec: {
-      entry_rules: [{ type: "ma_cross_above", fast_period: 5, slow_period: 10 }],
-      stop_loss: { type: "pct_below_entry", pct: 7 },
-      relief_exit: { target_pct_above_entry: 10, reduce_ratio: 0.25 },
-      core_exit: { type: "close_lt_ma", period: 20 },
-    },
-  },
-  {
-    name: "回踩不破新低试错波段",
-    spec: {
-      entry_rules: [
-        { type: "no_new_low", period: 20 },
-        { type: "drawdown_from_high", period: 60, pct: 15 },
-      ],
-      stop_loss: { type: "pct_below_entry", pct: 6 },
-      relief_exit: { target_pct_above_entry: 6, reduce_ratio: 0.3 },
-      core_exit: { type: "trailing_drawdown_pct", pct: 8 },
-    },
-  },
-];
+const FALLBACK_SPEC: StrategyRuleSpec = {
+  entry_rules: [
+    { type: "close_gt_ma", period: 20 },
+    { type: "volume_gt_ma_vol", period: 5, multiplier: 1.2 },
+  ],
+  stop_loss: { type: "pct_below_entry", pct: 8 },
+  relief_exit: { target_pct_above_entry: 8, reduce_ratio: 0.25 },
+  core_exit: { type: "trailing_drawdown_pct", pct: 10 },
+};
 
-export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
+export function StockDetailPage({ symbol, theme, initialStrategyId }: StockDetailPageProps) {
   const [quote, setQuote] = useState<StockQuote | null>(null);
   const [bars, setBars] = useState<DailyBar[]>([]);
   const [financials, setFinancials] = useState<FinancialSummary[]>([]);
@@ -71,6 +47,8 @@ export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
   const [guidance, setGuidance] = useState<Guidance | null>(null);
   const [analyses, setAnalyses] = useState<AnalysisRead[]>([]);
   const [highlights, setHighlights] = useState<CatalystHighlight[]>([]);
+  const [strategies, setStrategies] = useState<StrategyTemplateRead[]>([]);
+  const [selectedStrategyId, setSelectedStrategyId] = useState<number | null>(initialStrategyId ?? null);
   const [backtestRuns, setBacktestRuns] = useState<BacktestResultResponse[]>([]);
   const [activeBacktest, setActiveBacktest] = useState<BacktestResultResponse | null>(null);
 
@@ -80,7 +58,6 @@ export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   // Backtest Form State
-  const [presetIdx, setPresetIdx] = useState(0);
   const [btStart, setBtStart] = useState(() => {
     const d = new Date();
     d.setFullYear(d.getFullYear() - 1);
@@ -141,18 +118,41 @@ export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
     }
   }, [symbol]);
 
+  const applyTemplateParams = useCallback((tpl: StrategyTemplateRead, syncDraft: boolean) => {
+    setSelectedStrategyId(tpl.id);
+    if (tpl.rule_spec.stop_loss?.pct != null) setBtStopPct(tpl.rule_spec.stop_loss.pct);
+    if (tpl.rule_spec.relief_exit?.target_pct_above_entry != null) {
+      setBtReliefPct(tpl.rule_spec.relief_exit.target_pct_above_entry);
+    }
+    setBtReliefRatio(tpl.rule_spec.relief_exit?.reduce_ratio ?? 0);
+    if (tpl.rule_spec.core_exit?.pct != null) setBtTrailingPct(tpl.rule_spec.core_exit.pct);
+
+    if (syncDraft) {
+      setDraftTrack(tpl.track);
+      setIsLeftTrial(tpl.is_left_trial);
+      setPlannedPos(tpl.default_planned_position_ratio);
+      setFirstTranche(tpl.default_first_tranche_ratio);
+      setCoreExitText(tpl.default_core_exit_rule_text);
+      if (tpl.rule_spec.core_exit?.pct != null) setTrailingPct(String(tpl.rule_spec.core_exit.pct));
+      if (tpl.rule_spec.relief_exit?.reduce_ratio != null) {
+        setReliefRatio(String(tpl.rule_spec.relief_exit.reduce_ratio));
+      }
+    }
+  }, []);
+
   const loadAll = useCallback(
     async (refreshMarket = false) => {
       if (refreshMarket) setRefreshingMarket(true);
       else setLoading(true);
       setError(null);
       try {
-        const [watchListAll, symbolPlans, symbolAnalyses, hlMap, runs] = await Promise.all([
+        const [watchListAll, symbolPlans, symbolAnalyses, hlMap, runs, stratList] = await Promise.all([
           api.listWatchlist(),
           api.listPlans({ symbol }),
           api.listAnalyses(symbol, 15),
           api.getCatalystHighlights(),
           api.listBacktests(symbol, 10),
+          api.listStrategies().catch(() => [] as StrategyTemplateRead[]),
         ]);
         const matchedWatch = watchListAll.find((w) => w.symbol === symbol) ?? null;
         setWatchItem(matchedWatch);
@@ -160,6 +160,7 @@ export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
         setAnalyses(symbolAnalyses);
         setHighlights(hlMap[symbol] ?? []);
         setBacktestRuns(runs);
+        setStrategies(stratList);
         if (runs.length > 0 && !activeBacktest) {
           setActiveBacktest(runs[0]);
         }
@@ -180,6 +181,12 @@ export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
           null;
         populateDraftForm(liveOrDraft, qVal?.name ?? matchedWatch?.name ?? symbol, matchedWatch);
 
+        if (stratList.length > 0) {
+          const picked =
+            stratList.find((s) => s.id === (initialStrategyId ?? selectedStrategyId)) ?? stratList[0];
+          applyTemplateParams(picked, !liveOrDraft);
+        }
+
         try {
           const g = await api.getGuidance(symbol);
           setGuidance(g);
@@ -193,31 +200,35 @@ export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
         setRefreshingMarket(false);
       }
     },
-    [symbol, activeBacktest, populateDraftForm]
+    [symbol, activeBacktest, populateDraftForm, initialStrategyId, selectedStrategyId, applyTemplateParams]
   );
 
   useEffect(() => {
     setActiveBacktest(null);
     loadAll(false);
-  }, [symbol]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [symbol, initialStrategyId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const livePlan = plans.find((p) => p.status === "ACTIVE" || p.status === "LOCKED") ?? null;
   const draftPlan = plans.find((p) => p.status === "DRAFT") ?? null;
+  const selectedStrategy = strategies.find((s) => s.id === selectedStrategyId) ?? strategies[0] ?? null;
 
   const handleRunBacktest = async (e: FormEvent) => {
     e.preventDefault();
     setBtRunning(true);
     setError(null);
     try {
-      const base = BACKTEST_PRESETS[presetIdx];
+      const baseSpec = selectedStrategy?.rule_spec ?? FALLBACK_SPEC;
       const spec: StrategyRuleSpec = {
-        entry_rules: base.spec.entry_rules,
+        entry_rules: baseSpec.entry_rules,
         stop_loss: { type: "pct_below_entry", pct: btStopPct },
         relief_exit:
           btReliefRatio > 0
             ? { target_pct_above_entry: btReliefPct, reduce_ratio: btReliefRatio }
             : null,
-        core_exit: { type: "trailing_drawdown_pct", pct: btTrailingPct },
+        core_exit:
+          baseSpec.core_exit?.type === "close_lt_ma"
+            ? baseSpec.core_exit
+            : { type: "trailing_drawdown_pct", pct: btTrailingPct },
       };
       const res = await api.runBacktest({
         symbol,
@@ -225,7 +236,7 @@ export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
         end_date: btEnd,
         initial_capital: btCapital,
         plan_id: livePlan?.id ?? draftPlan?.id ?? null,
-        strategy_name: base.name,
+        strategy_name: selectedStrategy?.name ?? "自定义策略",
         rule_spec: spec,
       });
       setActiveBacktest(res);
@@ -257,7 +268,7 @@ export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
         relief_exit_ratio: reliefRatio ? Number(reliefRatio) : null,
         core_exit_rule_text: coreExitText,
         trailing_drawdown_pct: trailingPct ? Number(trailingPct) : null,
-        rule_spec_json: activeBacktest?.rule_spec ?? BACKTEST_PRESETS[presetIdx].spec,
+        rule_spec_json: activeBacktest?.rule_spec ?? selectedStrategy?.rule_spec ?? FALLBACK_SPEC,
         thesis,
         source: "manual",
       });
@@ -431,17 +442,24 @@ export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
 
               <form onSubmit={handleRunBacktest} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 v-well-md p-3.5">
                 <div className="sm:col-span-2 lg:col-span-3">
-                  <label className="block text-xs font-medium mb-1">策略规则模板</label>
+                  <label className="block text-xs font-medium mb-1">策略规则模板（来自策略工坊 · 含 Agent 同步策略）</label>
                   <select
-                    value={presetIdx}
-                    onChange={(e) => setPresetIdx(Number(e.target.value))}
+                    value={selectedStrategy?.id ?? ""}
+                    onChange={(e) => {
+                      const found = strategies.find((s) => s.id === Number(e.target.value));
+                      if (found) applyTemplateParams(found, !livePlan);
+                    }}
                     className="v-select"
                   >
-                    {BACKTEST_PRESETS.map((p, idx) => (
-                      <option key={p.name} value={idx}>
-                        {p.name}
-                      </option>
-                    ))}
+                    {strategies.length === 0 ? (
+                      <option value="">默认趋势波段规则（策略库暂无模板）</option>
+                    ) : (
+                      strategies.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          [{s.track}] {s.name} (v{s.version} · {s.source})
+                        </option>
+                      ))
+                    )}
                   </select>
                 </div>
                 <div>

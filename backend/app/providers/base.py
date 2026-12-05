@@ -4,6 +4,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+SectorKind = Literal["industry", "concept"]
+SectorOrder = Literal["desc", "asc"]
+
 
 class MarketData(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
@@ -16,7 +19,7 @@ class DailyBar(MarketData):
     high: float
     low: float
     close: float
-    volume: int  # Shares.
+    volume: int  # Shares for stocks, provider-reported units for indices.
     amount: float | None = None  # CNY.
     source: str
 
@@ -48,6 +51,7 @@ class MarketInstrument(MarketData):
     category: Literal["index", "fx", "commodity"]
     price: float
     change_pct: float | None = None
+    turnover: float | None = None  # CNY.
     as_of: datetime | None = None
     source: str
 
@@ -63,10 +67,35 @@ class MarketBreadth(MarketData):
 
 class SectorFlow(MarketData):
     name: str
-    kind: Literal["industry", "concept"]
+    kind: SectorKind
     net_inflow: float  # CNY.
     measure: Literal["main_fund", "total"] = "main_fund"
     change_pct: float | None = None
+    code: str | None = None
+    leader_symbol: str | None = None
+    leader_name: str | None = None
+    leader_change_pct: float | None = None
+    turnover: float | None = None  # CNY.
+
+
+class SectorConstituent(MarketData):
+    symbol: str
+    name: str
+    price: float
+    change_pct: float | None = None
+    volume: int | None = None
+    amount: float | None = None
+    turnover_rate: float | None = None
+    source: str
+
+
+class SectorDetail(MarketData):
+    code: str
+    name: str
+    kind: SectorKind
+    as_of: datetime
+    constituents: list[SectorConstituent]
+    source: str
 
 
 class MarketOverview(MarketData):
@@ -100,6 +129,17 @@ class MarketDataProvider(ABC):
     @abstractmethod
     def get_bars(self, symbol: str, days: int) -> list[DailyBar]:
         """Return up to days unadjusted daily bars in chronological order."""
+
+    def get_index_bars(self, index_code: str, days: int) -> list[DailyBar]:
+        raise UpstreamError("Not implemented")
+
+    def get_sectors(self, kind: SectorKind, limit: int = 30) -> list[SectorFlow]:
+        raise UpstreamError("Not implemented")
+
+    def get_sector_detail(
+        self, code: str, kind: SectorKind, name: str = "", limit: int = 30, order: SectorOrder = "desc",
+    ) -> SectorDetail:
+        raise UpstreamError("Not implemented")
 
     @abstractmethod
     def get_quote(self, symbol: str) -> StockQuote:

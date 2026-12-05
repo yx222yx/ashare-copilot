@@ -4,7 +4,7 @@ import logging
 import math
 import re
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from functools import wraps
 from html import unescape
 from time import sleep
@@ -16,7 +16,8 @@ import httpx
 
 from app.providers.base import (
     DailyBar, FinancialSummary, GlobalMarket, MarketBreadth, MarketDataProvider,
-    MarketInstrument, MarketOverview, NewsItem, SectorFlow, StockQuote, UpstreamError,
+    MarketInstrument, MarketOverview, NewsItem, SectorConstituent, SectorDetail, SectorFlow, SectorKind, SectorOrder,
+    StockQuote, UpstreamError,
 )
 
 CHINA = ZoneInfo("Asia/Shanghai")
@@ -24,7 +25,7 @@ EASTMONEY = "https://push2delay.eastmoney.com/api/qt"
 SINA_QUOTES = "https://hq.sinajs.cn/list="
 SINA_MARKET = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php"
 TENCENT_QUOTES = "https://qt.gtimg.cn/q="
-DOMESTIC_INDICES = ("sh000001", "sz399001", "sz399006")
+DOMESTIC_INDICES = ("sh000001", "sz399001", "sz399006", "sh000688", "sh000300", "sh000852")
 GLOBAL_CODES = {
     "gb_dji": "DJIA", "gb_ixic": "IXIC", "gb_inx": "SPX", "hkHSI": "HSI",
     "fx_susdcnh": "USDCNH", "hf_GC": "GC", "hf_CL": "CL",
@@ -53,10 +54,9 @@ def _exchange(symbol: str) -> str:
     return "sz"
 
 
-def _tencent_volume(symbol: str, value: str) -> int:
+def _tencent_stock_volume_multiplier(symbol: str) -> int:
     # Tencent reports STAR Market volume in shares and other A-share volume in lots.
-    multiplier = 1 if symbol.startswith(("688", "689")) else 100
-    return int(float(value) * multiplier)
+    return 1 if symbol.startswith(("688", "689")) else 100
 
 
 def _required(value: T, name: str) -> T:
@@ -143,6 +143,13 @@ class PublicHttpMarketDataProvider(MarketDataProvider):
     @_normalize_errors
     def get_bars(self, symbol: str, days: int) -> list[DailyBar]:
         code = _exchange(symbol) + symbol
+        return self._fetch_tencent_kline(code, symbol, days, _tencent_stock_volume_multiplier(symbol))
+
+    @_normalize_errors
+    def get_index_bars(self, index_code: str, days: int) -> list[DailyBar]:
+        return self._fetch_tencent_kline(index_code, index_code, days)
+
+    def _fetch_tencent_kline(self, code: str, symbol: str, days: int, volume_multiplier: int = 1) -> list[DailyBar]:
         rows = {}
         end = ""
         while len(rows) < days:
@@ -165,7 +172,7 @@ class PublicHttpMarketDataProvider(MarketDataProvider):
                 amount = _number(row[8]) if len(row) > 8 else None
                 rows[row[0]] = DailyBar(
                     symbol=symbol, trade_date=row[0], open=row[1], close=row[2], high=row[3],
-                    low=row[4], volume=_tencent_volume(symbol, row[5]),
+                    low=row[4], volume=int(float(row[5]) * volume_multiplier),
                     amount=amount * 10_000 if amount is not None else None,
                     source="tencent",
                 )
@@ -179,7 +186,8 @@ class PublicHttpMarketDataProvider(MarketDataProvider):
         row = self._tencent_quotes((code,))[code]
         return StockQuote(
             symbol=symbol, name=row[1], price=row[3], previous_close=_number(row[4]),
-            change_pct=_number(row[32]), volume=_tencent_volume(symbol, row[6]) if row[6] else None,
+            change_pct=_number(row[32]),
+            volume=int(float(row[6]) * _tencent_stock_volume_multiplier(symbol)) if row[6] else None,
             as_of=datetime.strptime(row[30], "%Y%m%d%H%M%S").replace(tzinfo=CHINA),
             source="tencent",
         )
@@ -208,47 +216,123 @@ class PublicHttpMarketDataProvider(MarketDataProvider):
             logger.info("Eastmoney sector flows unavailable: %s", error)
         return self._sina_sector_flows(), "sina"
 
-    @_normalize_errors
-    def _eastmoney_sector_flows(self) -> list[SectorFlow]:
-        flows = []
-        for kind, category in (("industry", 2), ("concept", 3)):
-            response = self._request(
-                EASTMONEY + "/clist/get",
-                {"pn": 1, "pz": 10, "po": 1, "np": 1, "fltt": 2, "invt": 2,
-                 "fid": "f62", "fid0": "f62", "fs": f"m:90 t:{category}", "stat": 1,
-                 "fields": "f14,f3,f62", "ut": "b2884a393a59ad64002292a3e90d46a5"},
-                "https://data.eastmoney.com/",
-            ).json()
-            rows = response["data"]["diff"]
-            if isinstance(rows, Mapping):
-                rows = rows.values()
-            sector = [
-                SectorFlow(name=row["f14"], kind=kind, net_inflow=row["f62"], change_pct=_number(row["f3"]))
-                for row in rows if _number(row["f62"]) is not None
-            ]
-            flows.extend(_required(sector, f"{kind} sector flows"))
-        return flows
+    def _eastmoney_sector_flows(self, limit: int = 10) -> list[SectorFlow]:
+        return self._eastmoney_sector_flows_for_kind("industry", limit) + self._eastmoney_sector_flows_for_kind(
+            "concept", limit,
+        )
 
     @_normalize_errors
+    def _eastmoney_sector_flows_for_kind(self, kind: SectorKind, limit: int) -> list[SectorFlow]:
+        category = 2 if kind == "industry" else 3
+        response = self._request(
+            EASTMONEY + "/clist/get",
+            {"pn": 1, "pz": limit, "po": 1, "np": 1, "fltt": 2, "invt": 2,
+             "fid": "f62", "fid0": "f62", "fs": f"m:90 t:{category}", "stat": 1,
+             "fields": "f12,f14,f3,f62", "ut": "b2884a393a59ad64002292a3e90d46a5"},
+            "https://data.eastmoney.com/",
+        ).json()
+        rows = response["data"]["diff"]
+        if isinstance(rows, Mapping):
+            rows = rows.values()
+        sector = [
+            SectorFlow(
+                name=row["f14"], kind=kind, code=row.get("f12"), net_inflow=row["f62"],
+                change_pct=_number(row["f3"]),
+            )
+            for row in rows if _number(row["f62"]) is not None
+        ]
+        return _required(sector, f"{kind} sector flows")[:limit]
+
     def _sina_sector_flows(self) -> list[SectorFlow]:
-        flows = []
-        for kind, category in (("industry", "0"), ("concept", "1")):
-            rows = self._request(
-                SINA_MARKET + "/MoneyFlow.ssl_bkzj_bk",
-                {"page": 1, "num": 10, "sort": "netamount", "asc": 0, "fenlei": category},
-                "https://vip.stock.finance.sina.com.cn/moneyflow/",
-            ).json()
-            sector = []
-            for row in rows:
-                net_inflow = _number(row["netamount"])
-                change = _number(row["avg_changeratio"])
-                if row["cate_type"] == category and net_inflow is not None:
-                    sector.append(SectorFlow(
-                        name=row["name"], kind=kind, measure="total", net_inflow=net_inflow,
-                        change_pct=change * 100 if change is not None else None,
-                    ))
-            flows.extend(_required(sector, f"{kind} sector flows"))
-        return flows
+        return self._sina_sector_rows("industry", 10) + self._sina_sector_rows("concept", 10)
+
+    @_normalize_errors
+    def _sina_sector_rows(self, kind: SectorKind, limit: int) -> list[SectorFlow]:
+        category = "0" if kind == "industry" else "1"
+        rows = self._request(
+            SINA_MARKET + "/MoneyFlow.ssl_bkzj_bk",
+            {"page": 1, "num": limit, "sort": "netamount", "asc": 0, "fenlei": category},
+            "https://vip.stock.finance.sina.com.cn/moneyflow/",
+        ).json()
+        sector = []
+        for row in rows:
+            net_inflow = _number(row["netamount"])
+            if str(row.get("cate_type", category)) != category or net_inflow is None:
+                continue
+            change = _number(row["avg_changeratio"])
+            leader_change = _number(row.get("ts_changeratio"))
+            leader_symbol = re.sub(r"^(?:sh|sz|bj)", "", str(row.get("ts_symbol") or ""))
+            sector.append(SectorFlow(
+                name=row["name"], kind=kind, measure="total", net_inflow=net_inflow,
+                change_pct=change * 100 if change is not None else None,
+                code=row.get("category"), leader_symbol=leader_symbol or None, leader_name=row.get("ts_name") or None,
+                leader_change_pct=leader_change * 100 if leader_change is not None else None,
+                turnover=_number(row.get("turnover")),
+            ))
+        return _required(sector, f"{kind} sector flows")[:limit]
+
+    def get_sectors(self, kind: SectorKind, limit: int = 30) -> list[SectorFlow]:
+        try:
+            return self._sina_sector_rows(kind, limit)
+        except UpstreamError as error:
+            logger.info("Sina %s sector flows unavailable: %s", kind, error)
+        return self._eastmoney_sector_flows_for_kind(kind, limit)
+
+    @_normalize_errors
+    def get_sector_detail(
+        self, code: str, kind: SectorKind, name: str = "", limit: int = 30, order: SectorOrder = "desc",
+    ) -> SectorDetail:
+        if code.upper().startswith("BK"):
+            return self._eastmoney_sector_detail(code, kind, name, limit, order)
+        response = self._request(
+            SINA_MARKET + "/Market_Center.getHQNodeData",
+            {"page": 1, "num": limit, "sort": "changepercent", "asc": int(order == "asc"), "node": code},
+            "https://finance.sina.com.cn/",
+        )
+        rows = _required(response.json(), "sector constituents")
+        now = datetime.now(CHINA)
+        tick_time = rows[0].get("ticktime")
+        as_of = datetime.combine(now.date(), time.fromisoformat(tick_time), CHINA) if tick_time else now
+        constituents = []
+        for row in rows[:limit]:
+            volume = _number(row.get("volume"))
+            constituents.append(SectorConstituent(
+                symbol=str(row["code"]), name=row["name"], price=float(row["trade"]),
+                change_pct=_number(row.get("changepercent")), volume=int(volume) if volume is not None else None,
+                amount=_number(row.get("amount")), turnover_rate=_number(row.get("turnoverratio")), source="sina",
+            ))
+        return SectorDetail(
+            code=code, name=name.strip() or code, kind=kind, as_of=as_of, constituents=constituents, source="sina",
+        )
+
+    def _eastmoney_sector_detail(
+        self, code: str, kind: SectorKind, name: str, limit: int, order: SectorOrder,
+    ) -> SectorDetail:
+        data = self._request(
+            EASTMONEY + "/clist/get",
+            {"pn": 1, "pz": limit, "po": int(order == "desc"), "np": 1, "fltt": 2, "invt": 2,
+             "fid": "f3", "fs": f"b:{code}", "fields": "f12,f14,f2,f3,f5,f6,f8",
+             "ut": "b2884a393a59ad64002292a3e90d46a5"},
+            "https://data.eastmoney.com/",
+        ).json()["data"]
+        rows = _required(data, "sector constituents")["diff"] or []
+        if isinstance(rows, Mapping):
+            rows = rows.values()
+        constituents = []
+        for row in rows:
+            price = _number(row.get("f2"))
+            if price is None:
+                continue
+            volume = _number(row.get("f5"))
+            constituents.append(SectorConstituent(
+                symbol=str(row["f12"]), name=row["f14"], price=price, change_pct=_number(row.get("f3")),
+                volume=int(volume * 100) if volume is not None else None, amount=_number(row.get("f6")),
+                turnover_rate=_number(row.get("f8")), source="eastmoney",
+            ))
+        return SectorDetail(
+            code=code, name=name.strip() or code, kind=kind, as_of=datetime.now(CHINA), source="eastmoney",
+            constituents=_required(constituents, "sector constituents")[:limit],
+        )
 
     @_normalize_errors
     def _limit_count(self, endpoint: str, sort: str, session_date: str) -> int:
@@ -269,8 +353,10 @@ class PublicHttpMarketDataProvider(MarketDataProvider):
         quotes = self._tencent_quotes(DOMESTIC_INDICES)
         for code in DOMESTIC_INDICES:
             row = quotes[code]
+            turnover = _number(row[37]) if len(row) > 37 else None
             indices.append(MarketInstrument(
                 symbol=code, name=row[1], category="index", price=row[3], change_pct=_number(row[32]),
+                turnover=turnover * 10_000 if turnover is not None else None,
                 as_of=datetime.strptime(row[30], "%Y%m%d%H%M%S").replace(tzinfo=CHINA), source="tencent",
             ))
         rows = self._request(

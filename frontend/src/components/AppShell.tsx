@@ -1,19 +1,28 @@
 import { useState, type FormEvent, type ReactNode } from "react";
 import {
   Activity,
+  BarChart3,
   BookOpenCheck,
   CandlestickChart,
+  Compass,
   Globe2,
   Layers,
   Search,
 } from "lucide-react";
 import { ThemeToggle } from "./ThemeToggle";
 
-export type AppRoute = "dashboard" | "watchlist" | "stock" | "catalysts" | "ledger";
+export type AppRoute =
+  | "dashboard"
+  | "market"
+  | "watchlist"
+  | "strategies"
+  | "stock"
+  | "catalysts"
+  | "ledger";
 
 interface AppShellProps {
   route: AppRoute;
-  onNavigate: (route: AppRoute, symbol?: string) => void;
+  onNavigate: (route: AppRoute, symbol?: string, strategyId?: number) => void;
   unreadAlerts: number;
   selectedSymbol: string;
   onThemeChange: (resolved: "light" | "dark") => void;
@@ -21,11 +30,13 @@ interface AppShellProps {
 }
 
 const NAV_ITEMS: Array<{ id: AppRoute; label: string; shortLabel: string; icon: typeof Activity }> = [
-  { id: "dashboard", label: "分轨驾驶舱", shortLabel: "驾驶舱", icon: Activity },
-  { id: "watchlist", label: "双轨标的池", shortLabel: "标的池", icon: Layers },
-  { id: "stock", label: "看图 · 回测 · 计划", shortLabel: "个股", icon: CandlestickChart },
-  { id: "catalysts", label: "全球与新闻催化", shortLabel: "全球/新闻", icon: Globe2 },
-  { id: "ledger", label: "账本与交割单", shortLabel: "账本", icon: BookOpenCheck },
+  { id: "dashboard", label: "驾驶舱", shortLabel: "驾驶舱", icon: Activity },
+  { id: "market", label: "大盘板块", shortLabel: "大盘", icon: BarChart3 },
+  { id: "watchlist", label: "标的池", shortLabel: "标的池", icon: Layers },
+  { id: "strategies", label: "策略工坊", shortLabel: "策略", icon: Compass },
+  { id: "stock", label: "个股计划", shortLabel: "个股", icon: CandlestickChart },
+  { id: "catalysts", label: "全球催化", shortLabel: "催化", icon: Globe2 },
+  { id: "ledger", label: "账本复盘", shortLabel: "账本", icon: BookOpenCheck },
 ];
 
 export function AppShell({
@@ -76,10 +87,13 @@ export function AppShell({
                   key={item.id}
                   type="button"
                   onClick={() => onNavigate(item.id)}
+                  aria-current={active ? "page" : undefined}
                   className={`v-btn ${active ? "v-btn--tonal" : "v-btn--neutral"}`}
                   style={{
                     backgroundColor: active ? "var(--v-accent-soft)" : "transparent",
                     boxShadow: "none",
+                    padding: "7px 11px",
+                    fontSize: "13px",
                   }}
                 >
                   <Icon size={15} />
@@ -137,6 +151,7 @@ export function AppShell({
         <nav
           aria-label="移动端主导航"
           className="lg:hidden flex items-center gap-1.5 px-3 pb-2 overflow-x-auto"
+          style={{ scrollbarWidth: "thin" }}
         >
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
@@ -146,7 +161,8 @@ export function AppShell({
                 key={item.id}
                 type="button"
                 onClick={() => onNavigate(item.id)}
-                className={`v-btn ${active ? "v-btn--tonal" : "v-btn--neutral"}`}
+                aria-current={active ? "page" : undefined}
+                className={`v-btn ${active ? "v-btn--tonal" : "v-btn--neutral"} shrink-0`}
                 style={{ padding: "5px 10px", fontSize: "12px" }}
               >
                 <Icon size={13} />

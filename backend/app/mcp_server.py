@@ -1,5 +1,6 @@
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import date
 from typing import Any
 
 import httpx
@@ -10,7 +11,7 @@ from app.ai.schemas import AnalysisCreate
 from app.ai.service import create_analysis
 from app.backtest.schemas import BacktestRequest
 from app.backtest.service import run_backtest
-from app.catalysts.schemas import BriefCreate
+from app.catalysts.schemas import BriefCreate, PageLimit
 from app.catalysts.service import create_brief
 from app.config import settings
 from app.context.builder import ContextBuilder, NewsHours, ReviewDays
@@ -22,6 +23,12 @@ from app.guardrails.service import GuardrailService
 from app.providers.base import MarketDataProvider
 from app.providers.cache_service import MarketCache
 from app.providers.market_provider import build_market_provider
+from app.reviews.models import ReviewPeriod
+from app.reviews.schemas import ReviewCreate, ReviewWindow
+from app.reviews.service import create_review, list_reviews
+from app.strategies.models import DEFAULT_CORE_EXIT_RULE_TEXT
+from app.strategies.schemas import StrategyTemplateCreate
+from app.strategies.service import list_strategies, upsert_strategy
 
 ToolObject = dict[str, Any]
 
@@ -81,6 +88,57 @@ def create_mcp_server(
         """Read Trade Ledger review data and Markdown for the requested window and optional filters."""
         with context() as builder:
             return builder.build_review_context(days, track, symbol)
+
+    @server.tool()
+    def save_trade_review(
+        review_date: str, title: str, summary: str, key_findings: list[str] | None = None,
+        deviation_notes: list[str] | None = None, action_items: list[str] | None = None,
+        symbols: list[Symbol] | None = None, raw_markdown: str = "", period_type: ReviewPeriod = "DAILY",
+        window_days: ReviewWindow = 1, track: Track | None = None, source: PlanSource = "antigravity",
+    ) -> ToolObject:
+        """Save a Trade Review journal entry. Use YYYY-MM-DD for the review date."""
+        data = ReviewCreate(
+            review_date=date.fromisoformat(review_date), title=title, summary=summary,
+            key_findings_json=key_findings or [], deviation_notes_json=deviation_notes or [],
+            action_items_json=action_items or [], symbols_json=symbols or [], raw_markdown=raw_markdown,
+            period_type=period_type, window_days=window_days, track=track, source=source,
+        )
+        with session_factory() as db:
+            return create_review(db, data).model_dump(mode="json")
+
+    @server.tool()
+    def list_trade_reviews(
+        start_date: str | None = None, end_date: str | None = None, source: PlanSource | None = None,
+        limit: PageLimit = 20,
+    ) -> list[ToolObject]:
+        """Read saved Trade Reviews, newest first, with optional inclusive YYYY-MM-DD dates and source."""
+        start = date.fromisoformat(start_date) if start_date is not None else None
+        end = date.fromisoformat(end_date) if end_date is not None else None
+        with session_factory() as db:
+            return [review.model_dump(mode="json") for review in list_reviews(db, start, end, source, limit=limit)]
+
+    @server.tool()
+    def list_strategy_templates(track: Track | None = None, include_archived: bool = False) -> list[ToolObject]:
+        """Read reusable Strategy Templates, optionally including archived templates."""
+        with session_factory() as db:
+            return [strategy.model_dump(mode="json") for strategy in list_strategies(db, track, include_archived)]
+
+    @server.tool()
+    def upsert_strategy_template(
+        name: str, rule_spec: dict, track: Track = "A", description: str = "",
+        default_planned_position_ratio: float = 0.2, default_first_tranche_ratio: float = 0.1,
+        is_left_trial: bool = False, default_core_exit_rule_text: str = DEFAULT_CORE_EXIT_RULE_TEXT,
+        changelog: str = "", source: PlanSource = "antigravity", strategy_id: int | None = None,
+    ) -> ToolObject:
+        """Save a reusable Strategy Template by ID or name. An update increments its version."""
+        data = StrategyTemplateCreate(
+            name=name, rule_spec=rule_spec, track=track, description=description,
+            default_planned_position_ratio=default_planned_position_ratio,
+            default_first_tranche_ratio=default_first_tranche_ratio, is_left_trial=is_left_trial,
+            default_core_exit_rule_text=default_core_exit_rule_text, changelog=changelog, source=source,
+        )
+        with session_factory() as db:
+            return upsert_strategy(db, data, strategy_id).model_dump(mode="json")
 
     @server.tool()
     def run_stock_backtest(

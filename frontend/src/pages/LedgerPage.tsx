@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from "react";
-import { AlertTriangle, FileSpreadsheet, Plus, ShieldCheck, Upload } from "lucide-react";
+import { AlertTriangle, FileSpreadsheet, Pencil, Plus, ShieldCheck, Trash2, Upload } from "lucide-react";
 import { api } from "../lib/api";
 import {
   DEVIATION_LABEL,
@@ -16,6 +16,7 @@ import type {
   ImportBatch,
   ImportResult,
   LedgerSummary,
+  PlanRead,
   SettingsRead,
   StockQuote,
   Track,
@@ -23,8 +24,15 @@ import type {
 import { TrackBadge } from "../components/GuidanceBadge";
 import { ModalDialog } from "../components/ModalDialog";
 import { PortfolioCapitalBar } from "../components/PortfolioCapitalBar";
+import { ReviewJournalPanel } from "../components/ReviewJournalPanel";
 
-export function LedgerPage({ onOpenStock }: { onOpenStock: (symbol: string) => void }) {
+export function LedgerPage({
+  onOpenStock,
+}: {
+  onOpenStock: (symbol: string) => void;
+  onOpenStrategyStudio?: () => void;
+}) {
+  const [activeTab, setActiveTab] = useState<"ledger" | "reviews">("ledger");
   const [summary, setSummary] = useState<LedgerSummary | null>(null);
   const [settings, setSettings] = useState<SettingsRead | null>(null);
   const [quotes, setQuotes] = useState<Record<string, StockQuote>>({});
@@ -34,7 +42,7 @@ export function LedgerPage({ onOpenStock }: { onOpenStock: (symbol: string) => v
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Manual Execution Form
+  // Manual Execution Form + Legacy Holding Mode + Pre-entry Check
   const [symbol, setSymbol] = useState("");
   const [name, setName] = useState("");
   const [track, setTrack] = useState<Track>("A");
@@ -45,7 +53,32 @@ export function LedgerPage({ onOpenStock }: { onOpenStock: (symbol: string) => v
   const [tax, setTax] = useState("0");
   const [exitReason, setExitReason] = useState<"" | "RELIEF" | "STOP_LOSS" | "CORE_EXIT" | "OVERRIDE">("");
   const [notes, setNotes] = useState("");
+  const [legacyHolding, setLegacyHolding] = useState(false);
+  const [initStopPrice, setInitStopPrice] = useState("");
+  const [initLogicStop, setInitLogicStop] = useState("");
+  const [initCoreRule, setInitCoreRule] = useState("跌破 20 日均线或主线退潮时全部离场");
+  const [symbolPlans, setSymbolPlans] = useState<PlanRead[]>([]);
+  const [checkingPlan, setCheckingPlan] = useState(false);
   const [recording, setRecording] = useState(false);
+
+  // Execution Edit / Delete Modals
+  const [editExecTarget, setEditExecTarget] = useState<ExecutionRead | null>(null);
+  const [editExecName, setEditExecName] = useState("");
+  const [editExecTrack, setEditExecTrack] = useState<Track>("A");
+  const [editExecPrice, setEditExecPrice] = useState("");
+  const [editExecQty, setEditExecQty] = useState("");
+  const [editExecFee, setEditExecFee] = useState("");
+  const [editExecTax, setEditExecTax] = useState("");
+  const [editExecNotes, setEditExecNotes] = useState("");
+  const [editExecPlanId, setEditExecPlanId] = useState("");
+  const [editConvertPlanned, setEditConvertPlanned] = useState(false);
+  const [editReason, setEditReason] = useState("");
+  const [editCandidatePlans, setEditCandidatePlans] = useState<PlanRead[]>([]);
+  const [savingExecEdit, setSavingExecEdit] = useState(false);
+
+  const [deleteExecTarget, setDeleteExecTarget] = useState<ExecutionRead | null>(null);
+  const [deleteReason, setDeleteReason] = useState("误录成交撤销");
+  const [deletingExec, setDeletingExec] = useState(false);
 
   // Broker Import State
   const [previewBatch, setPreviewBatch] = useState<ImportBatch | null>(null);
@@ -118,6 +151,33 @@ export function LedgerPage({ onOpenStock }: { onOpenStock: (symbol: string) => v
     loadAll();
   }, [loadAll]);
 
+  // Pre-entry plan check when entering a 6-digit symbol in Quick Manual Entry
+  useEffect(() => {
+    const cleaned = symbol.trim();
+    if (!/^(?:[03468][0-9]{5}|92[0-9]{4})$/.test(cleaned)) {
+      setSymbolPlans([]);
+      return;
+    }
+    let cancelled = false;
+    setCheckingPlan(true);
+    api
+      .listPlans({ symbol: cleaned })
+      .then((plans) => {
+        if (!cancelled) {
+          setSymbolPlans(plans.filter((p) => p.status === "LOCKED" || p.status === "ACTIVE"));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSymbolPlans([]);
+      })
+      .finally(() => {
+        if (!cancelled) setCheckingPlan(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [symbol]);
+
   const handleRecord = async (e: FormEvent) => {
     e.preventDefault();
     setRecording(true);
@@ -134,16 +194,86 @@ export function LedgerPage({ onOpenStock }: { onOpenStock: (symbol: string) => v
         tax: Number(tax || 0),
         notes: notes.trim(),
         exit_reason: side === "SELL" && exitReason ? exitReason : null,
+        legacy_holding: side === "BUY" ? legacyHolding : false,
+        init_stop_loss_price: side === "BUY" && legacyHolding && initStopPrice ? Number(initStopPrice) : null,
+        init_logic_stop_text: side === "BUY" && legacyHolding ? initLogicStop.trim() : "",
+        init_core_exit_rule_text: side === "BUY" && legacyHolding ? initCoreRule.trim() : "",
       });
       setSymbol("");
       setName("");
       setPrice("");
       setNotes("");
+      setLegacyHolding(false);
+      setInitStopPrice("");
+      setInitLogicStop("");
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : "记录成交失败");
     } finally {
       setRecording(false);
+    }
+  };
+
+  const openExecEditor = async (ex: ExecutionRead) => {
+    setEditExecTarget(ex);
+    setEditExecName(ex.name);
+    setEditExecTrack(ex.track ?? "A");
+    setEditExecPrice(String(ex.price));
+    setEditExecQty(String(ex.quantity));
+    setEditExecFee(String(ex.fee));
+    setEditExecTax(String(ex.tax));
+    setEditExecNotes(ex.notes || "");
+    setEditExecPlanId(ex.plan_id != null ? String(ex.plan_id) : "");
+    setEditConvertPlanned(ex.side === "BUY" && ex.plan_id == null);
+    setEditReason("修正手工记账记录");
+    try {
+      const plans = await api.listPlans({ symbol: ex.symbol });
+      setEditCandidatePlans(plans.filter((p) => p.status !== "DRAFT"));
+    } catch {
+      setEditCandidatePlans([]);
+    }
+  };
+
+  const handleSaveExecEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editExecTarget) return;
+    setSavingExecEdit(true);
+    setError(null);
+    try {
+      await api.updateExecution(editExecTarget.id, {
+        name: editExecName.trim(),
+        track: editExecTrack,
+        price: Number(editExecPrice),
+        quantity: Number(editExecQty),
+        fee: Number(editExecFee || 0),
+        tax: Number(editExecTax || 0),
+        notes: editExecNotes.trim(),
+        plan_id: editExecPlanId ? Number(editExecPlanId) : undefined,
+        convert_to_planned: !editExecPlanId && editConvertPlanned,
+        correction_reason: editReason.trim(),
+      });
+      setEditExecTarget(null);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "修正成交记录失败");
+    } finally {
+      setSavingExecEdit(false);
+    }
+  };
+
+  const handleConfirmDeleteExec = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!deleteExecTarget) return;
+    setDeletingExec(true);
+    setError(null);
+    try {
+      await api.deleteExecution(deleteExecTarget.id, deleteReason.trim() || "误录成交撤销");
+      setDeleteExecTarget(null);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "撤销成交记录失败");
+    } finally {
+      setDeletingExec(false);
     }
   };
 
@@ -372,19 +502,48 @@ export function LedgerPage({ onOpenStock }: { onOpenStock: (symbol: string) => v
     <div className="flex flex-col gap-5">
       <div className="v-folio p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <div className="v-kicker">Trade Ledger, Broker Import & Deviation Audit</div>
-          <h1 className="m-0 text-xl font-bold">交易账本与交割单中心</h1>
+          <div className="v-kicker">Trade Ledger, Broker Import & AI Review Journal</div>
+          <h1 className="m-0 text-xl font-bold">交易账本、交割单与 AI 复盘</h1>
           <p className="m-0 mt-1 text-xs" style={{ color: "var(--v-ink-2)" }}>
-            支持手工记账与券商 CSV/XLSX 交割单导入；计划外真实持仓会自动纳入盯盘保护并提示补签补救计划。
+            支持计划内买入、历史存量持仓初始化、误录成交修正/撤销，以及按日期归档查看 Antigravity / Codex / DeepSeek 复盘全文。
           </p>
         </div>
 
-        <label className="v-btn v-btn--primary cursor-pointer">
-          <Upload size={14} />
-          <span>{importing ? "解析中…" : "导入券商交割单 (CSV/XLSX)"}</span>
-          <input type="file" accept=".csv,.xlsx" onChange={handleFileSelect} className="hidden" />
-        </label>
+        {activeTab === "ledger" && (
+          <label className="v-btn v-btn--primary cursor-pointer">
+            <Upload size={14} />
+            <span>{importing ? "解析中…" : "导入券商交割单 (CSV/XLSX)"}</span>
+            <input type="file" accept=".csv,.xlsx" onChange={handleFileSelect} className="hidden" />
+          </label>
+        )}
       </div>
+
+      {/* Two-Tab Navigation between Ledger and AI Review Archive */}
+      <div role="tablist" aria-label="账本与复盘视图切换" className="v-tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "ledger"}
+          onClick={() => setActiveTab("ledger")}
+          className="v-tab"
+        >
+          账本与成交流水
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "reviews"}
+          onClick={() => setActiveTab("reviews")}
+          className="v-tab"
+        >
+          AI 复盘档案（按日期）
+        </button>
+      </div>
+
+      {activeTab === "reviews" ? (
+        <ReviewJournalPanel onOpenStock={onOpenStock} />
+      ) : (
+        <>
 
       {error && (
         <div className="v-callout v-callout--alert text-sm">
@@ -563,6 +722,79 @@ export function LedgerPage({ onOpenStock }: { onOpenStock: (symbol: string) => v
               <label className="block mb-1 font-medium">备注</label>
               <input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="如：盘中按买区低吸" className="v-input" />
             </div>
+
+            {side === "BUY" && (
+              <div className="v-well-md p-2.5 flex flex-col gap-2">
+                {/^(?:[03468][0-9]{5}|92[0-9]{4})$/.test(symbol.trim()) && (
+                  <div className="text-[11px]">
+                    {checkingPlan ? (
+                      <span style={{ color: "var(--v-ink-3)" }}>检查前置交易计划…</span>
+                    ) : symbolPlans.length > 0 ? (
+                      <span style={{ color: "var(--v-teal-text)" }}>
+                        ✓ 检测到已锁定/持仓计划 #{symbolPlans[0].id}（Track {symbolPlans[0].track}），将按计划内买入记录。
+                      </span>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-1.5" style={{ color: "var(--v-orange-text)" }}>
+                        <span>当前无前置已锁定计划，普通买入将记为计划外买入。</span>
+                        <button
+                          type="button"
+                          onClick={() => onOpenStock(symbol.trim())}
+                          className="v-btn v-btn--neutral text-[11px]"
+                          style={{ padding: "2px 7px" }}
+                        >
+                          先去个股页锁计划
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <label className="flex items-center gap-2 cursor-pointer font-medium">
+                  <input
+                    type="checkbox"
+                    checked={legacyHolding}
+                    onChange={(e) => setLegacyHolding(e.target.checked)}
+                  />
+                  <span>历史存量老持仓初始化（建仓并自动生成正常计划）</span>
+                </label>
+
+                {legacyHolding && (
+                  <div className="flex flex-col gap-2 pt-1">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block mb-0.5 text-[11px]">初始硬止损价</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={initStopPrice}
+                          onChange={(e) => setInitStopPrice(e.target.value)}
+                          placeholder="建议填写"
+                          className="v-input v-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block mb-0.5 text-[11px]">逻辑止损条件</label>
+                        <input
+                          value={initLogicStop}
+                          onChange={(e) => setInitLogicStop(e.target.value)}
+                          placeholder="如：跌破前低清仓"
+                          className="v-input"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block mb-0.5 text-[11px]">主仓退出规则</label>
+                      <input
+                        value={initCoreRule}
+                        onChange={(e) => setInitCoreRule(e.target.value)}
+                        className="v-input"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <button type="submit" disabled={recording} className="v-btn v-btn--primary mt-1">
               {recording ? "写入中…" : "记录真实成交"}
             </button>
@@ -582,7 +814,9 @@ export function LedgerPage({ onOpenStock }: { onOpenStock: (symbol: string) => v
                     <th>方向</th>
                     <th className="num">价格</th>
                     <th className="num">数量</th>
+                    <th>计划绑定</th>
                     <th>来源</th>
+                    <th>操作</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -613,8 +847,51 @@ export function LedgerPage({ onOpenStock }: { onOpenStock: (symbol: string) => v
                       </td>
                       <td className="num">{fmtMoney(ex.price)}</td>
                       <td className="num">{ex.quantity}</td>
+                      <td>
+                        {ex.plan_id != null ? (
+                          <span
+                            className="v-pill v-mono text-[11px]"
+                            style={{ backgroundColor: "var(--v-teal-soft)", color: "var(--v-teal-text)" }}
+                          >
+                            计划 #{ex.plan_id}
+                          </span>
+                        ) : (
+                          <span
+                            className="v-pill text-[11px]"
+                            style={{ backgroundColor: "var(--v-orange-soft)", color: "var(--v-orange-text)" }}
+                          >
+                            未绑定
+                          </span>
+                        )}
+                      </td>
                       <td className="text-xs" style={{ color: "var(--v-ink-3)" }}>
                         {ex.source}
+                      </td>
+                      <td>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openExecEditor(ex)}
+                            className="v-btn v-btn--neutral text-[11px]"
+                            style={{ padding: "2px 6px" }}
+                            title="修正成交参数或关联/转为计划内"
+                          >
+                            <Pencil size={11} />
+                            <span>修正</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteExecTarget(ex);
+                              setDeleteReason("误录成交撤销");
+                            }}
+                            className="v-btn v-btn--warn text-[11px]"
+                            style={{ padding: "2px 6px" }}
+                            title="撤销此误录成交"
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -713,6 +990,113 @@ export function LedgerPage({ onOpenStock }: { onOpenStock: (symbol: string) => v
           </div>
         </form>
       </ModalDialog>
+
+      {/* Edit / Rebind Execution Modal */}
+      <ModalDialog
+        open={Boolean(editExecTarget)}
+        onClose={() => setEditExecTarget(null)}
+        title={`修正成交流水 (${editExecTarget?.symbol ?? ""})`}
+        subtitle="支持更正均价、股数、备注，以及关联已有计划或一键转为计划内建仓并归档纠正原偏离。"
+      >
+        <form onSubmit={handleSaveExecEdit} className="flex flex-col gap-2.5 text-xs">
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block mb-1 font-medium">股票名称</label>
+              <input value={editExecName} onChange={(e) => setEditExecName(e.target.value)} className="v-input" />
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">轨道</label>
+              <select value={editExecTrack} onChange={(e) => setEditExecTrack(e.target.value as Track)} className="v-select">
+                <option value="A">Track A 主仓</option>
+                <option value="B">Track B 龙头</option>
+              </select>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div>
+              <label className="block mb-1 font-medium">成交均价 *</label>
+              <input required type="number" step="0.01" value={editExecPrice} onChange={(e) => setEditExecPrice(e.target.value)} className="v-input v-mono" />
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">成交股数 *</label>
+              <input required type="number" step="1" min="1" value={editExecQty} onChange={(e) => setEditExecQty(e.target.value)} className="v-input v-mono" />
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">佣金</label>
+              <input type="number" step="0.01" value={editExecFee} onChange={(e) => setEditExecFee(e.target.value)} className="v-input v-mono" />
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">印花税</label>
+              <input type="number" step="0.01" value={editExecTax} onChange={(e) => setEditExecTax(e.target.value)} className="v-input v-mono" />
+            </div>
+          </div>
+          <div>
+            <label className="block mb-1 font-medium">关联已有计划（可选）</label>
+            <select value={editExecPlanId} onChange={(e) => setEditExecPlanId(e.target.value)} className="v-select">
+              <option value="">不指定现有计划</option>
+              {editCandidatePlans.map((p) => (
+                <option key={p.id} value={p.id}>
+                  #{p.id} · {p.status} · Track {p.track} · 止损 {p.stop_loss_price ?? p.logic_stop_text ?? "无"}
+                </option>
+              ))}
+            </select>
+          </div>
+          {editExecTarget?.side === "BUY" && !editExecPlanId && (
+            <label className="flex items-center gap-2 cursor-pointer py-1">
+              <input
+                type="checkbox"
+                checked={editConvertPlanned}
+                onChange={(e) => setEditConvertPlanned(e.target.checked)}
+              />
+              <span>若未选择已有计划，自动创建并转为计划内持仓（纠正原 UNPLANNED_BUY）</span>
+            </label>
+          )}
+          <div>
+            <label className="block mb-1 font-medium">备注</label>
+            <input value={editExecNotes} onChange={(e) => setEditExecNotes(e.target.value)} className="v-input" />
+          </div>
+          <div>
+            <label className="block mb-1 font-medium">修正说明</label>
+            <input value={editReason} onChange={(e) => setEditReason(e.target.value)} className="v-input" />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setEditExecTarget(null)} className="v-btn v-btn--neutral">
+              取消
+            </button>
+            <button type="submit" disabled={savingExecEdit} className="v-btn v-btn--primary">
+              {savingExecEdit ? "保存中…" : "保存修正"}
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      {/* Delete Execution Confirm Modal */}
+      <ModalDialog
+        open={Boolean(deleteExecTarget)}
+        onClose={() => setDeleteExecTarget(null)}
+        title={`撤销误录成交 (${deleteExecTarget?.symbol ?? ""})`}
+        subtitle="撤销后将保留单号防复用，同步修正其关联的计划外偏离标记，并重算当前持仓与计划状态。"
+      >
+        <form onSubmit={handleConfirmDeleteExec} className="flex flex-col gap-3 text-xs">
+          <div className="v-well-md p-3">
+            即将撤销：{deleteExecTarget?.name} ({deleteExecTarget?.symbol}) · {deleteExecTarget?.side} {deleteExecTarget?.quantity} 股 @ ¥{fmtMoney(deleteExecTarget?.price)}
+          </div>
+          <div>
+            <label className="block mb-1 font-medium">撤销原因 *</label>
+            <input required value={deleteReason} onChange={(e) => setDeleteReason(e.target.value)} className="v-input" />
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <button type="button" onClick={() => setDeleteExecTarget(null)} className="v-btn v-btn--neutral">
+              取消
+            </button>
+            <button type="submit" disabled={deletingExec} className="v-btn v-btn--warn">
+              {deletingExec ? "撤销中…" : "确认撤销"}
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
+        </>
+      )}
     </div>
   );
 }

@@ -12,7 +12,7 @@ from app.main import create_app
 from app.providers import market_provider, models
 from app.providers.base import (
     DailyBar, FinancialSummary, GlobalMarket, MarketBreadth, MarketDataProvider,
-    MarketInstrument, MarketOverview, NewsItem, SectorFlow, StockQuote, UpstreamError,
+    MarketInstrument, MarketOverview, NewsItem, SectorConstituent, SectorDetail, SectorFlow, StockQuote, UpstreamError,
 )
 
 NOW = datetime(2026, 11, 30, 8, 0, tzinfo=UTC)
@@ -24,6 +24,9 @@ class StubMarketDataProvider(MarketDataProvider):
         self.calls = Counter()
         self.offline = False
         self.bars_requests = []
+        self.index_requests = []
+        self.sector_requests = []
+        self.detail_requests = []
         self.news_requests = []
 
     def _next(self, name):
@@ -34,7 +37,14 @@ class StubMarketDataProvider(MarketDataProvider):
 
     def get_bars(self, symbol, days):
         self.bars_requests.append((symbol, days))
-        price = self._next("bars")
+        return self._bars(symbol, days, self._next("bars"))
+
+    def get_index_bars(self, index_code, days):
+        self.index_requests.append((index_code, days))
+        return self._bars(index_code, days, self._next("index_bars"))
+
+    @staticmethod
+    def _bars(symbol, days, price):
         return [
             DailyBar(
                 symbol=symbol, trade_date=NOW.date() - timedelta(days=age),
@@ -42,6 +52,18 @@ class StubMarketDataProvider(MarketDataProvider):
             )
             for age in range(days - 1, -1, -1)
         ]
+
+    def get_sectors(self, kind, limit=30):
+        self.sector_requests.append((kind, limit))
+        version = self._next("sectors")
+        return [SectorFlow(name=f"Sector {i}", code=f"sector_{i}", kind=kind, net_inflow=version) for i in range(limit)]
+
+    def get_sector_detail(self, code, kind, name="", limit=30, order="desc"):
+        self.detail_requests.append((code, kind, limit, order))
+        version = self._next("sector_detail")
+        return SectorDetail(code=code, kind=kind, name=name or code, as_of=NOW, source="stub", constituents=[
+            SectorConstituent(symbol=f"{i:06}", name=f"Stock {i}", price=version, source="stub") for i in range(limit)
+        ])
 
     def get_quote(self, symbol):
         return StockQuote(
@@ -101,6 +123,7 @@ def test_health_startup_and_cors(market_api):
     assert {
         "stock_daily_bars", "stock_financials", "market_snapshots",
         "global_market_snapshots", "news_events", "stock_quotes",
+        "sector_rank_snapshots", "sector_detail_snapshots",
     }.issubset(set(inspect(engine).get_table_names()))
     with engine.connect() as connection:
         assert connection.exec_driver_sql("PRAGMA journal_mode").scalar_one() == "wal"
@@ -117,6 +140,9 @@ def test_health_startup_and_cors(market_api):
     ("/api/market/global", "global", {}),
     ("/api/market/news", "news", {"limit": 3}),
     ("/api/market/news", "news", {"symbol": SYMBOL, "limit": 3}),
+    ("/api/market/indices/sh000001/bars", "index_bars", {"days": 3}),
+    ("/api/market/sectors", "sectors", {"kind": "concept", "limit": 3}),
+    ("/api/market/sectors/sector_0/constituents", "sector_detail", {"limit": 3}),
     (f"/api/stocks/{SYMBOL}/bars", "bars", {"days": 3}),
     (f"/api/stocks/{SYMBOL}/quote", "quote", {}),
     (f"/api/stocks/{SYMBOL}/financials", "financials", {}),
@@ -177,6 +203,95 @@ def test_coverage_and_scope(market_api):
     assert provider.news_requests == [(None, 30), (SYMBOL, 2)]
 
 
+def test_index_bars_cache_slices_latest_and_isolates_index_and_stock_scopes(market_api):
+    client, provider, engine = market_api
+    route = "/api/market/indices/sz000001/bars"
+    bars = client.get(route).json()
+    assert len(bars) == 120
+    assert client.get(route, params={"days": 2}).json() == bars[-2:]
+    assert len(client.get(route, params={"days": 150}).json()) == 150
+    assert client.get(route, params={"days": 2, "refresh": True}).headers["X-Market-Cache"] == "MISS"
+    assert provider.index_requests == [("sz000001", 120), ("sz000001", 150), ("sz000001", 150)]
+    assert client.get(f"/api/stocks/{SYMBOL}/bars", params={"days": 2}).headers["X-Market-Cache"] == "MISS"
+    with engine.connect() as connection:
+        assert set(connection.execute(models.StockDailyBar.__table__.select()).scalars()) == {"idx:sz000001", SYMBOL}
+
+
+def test_sector_rank_cache_limits_by_coverage_and_kind(market_api):
+    client, provider, _ = market_api
+    route = "/api/market/sectors"
+    rows = client.get(route).json()
+    assert len(rows) == 30
+    assert client.get(route, params={"limit": 2}).json() == rows[:2]
+    assert len(client.get(route, params={"limit": 50}).json()) == 50
+    assert client.get(route, params={"limit": 2, "refresh": True}).headers["X-Market-Cache"] == "MISS"
+    assert client.get(route, params={"kind": "concept", "limit": 2}).json()[0]["kind"] == "concept"
+    assert provider.sector_requests == [("industry", 30), ("industry", 50), ("industry", 50), ("concept", 2)]
+
+
+def test_sector_detail_cache_slices_and_isolates_kind_code_and_order(market_api):
+    client, provider, _ = market_api
+    route = "/api/market/sectors/sector_0/constituents"
+    first = client.get(route).json()
+    assert len(first["constituents"]) == 30
+    hit = client.get(route, params={"limit": 2, "name": "Energy"})
+    assert hit.headers["X-Market-Cache"] == "HIT"
+    assert hit.json()["name"] == "Energy"
+    assert hit.json()["constituents"] == first["constituents"][:2]
+    assert len(client.get(route, params={"limit": 50}).json()["constituents"]) == 50
+    refreshed = client.get(route, params={"limit": 2, "refresh": True})
+    assert refreshed.headers["X-Market-Cache"] == "MISS"
+    assert len(refreshed.json()["constituents"]) == 2
+    assert client.get(route, params={"kind": "concept", "limit": 2}).json()["kind"] == "concept"
+    assert client.get(route.replace("sector_0", "sector_1"), params={"limit": 2}).json()["code"] == "sector_1"
+    params = {"order": "asc", "limit": 2}
+    decliners = client.get(route, params=params)
+    assert decliners.headers["X-Market-Cache"] == "MISS"
+    assert client.get(route, params=params).json() == decliners.json()
+    assert client.get(route, params={"order": "desc", "limit": 2}).json() == refreshed.json()
+    assert client.get(route, params={"order": "unknown"}).status_code == 422
+    assert provider.detail_requests == [
+        ("sector_0", "industry", 30, "desc"), ("sector_0", "industry", 50, "desc"),
+        ("sector_0", "industry", 50, "desc"), ("sector_0", "concept", 2, "desc"),
+        ("sector_1", "industry", 2, "desc"), ("sector_0", "industry", 2, "asc"),
+    ]
+
+
+@pytest.mark.parametrize(("route", "table", "ttl"), [
+    ("/api/market/indices/sh000001/bars?days=2", models.StockDailyBar, 4 * 60 * 60),
+    ("/api/market/sectors?limit=2", models.SectorRankSnapshot, 2 * 60),
+    ("/api/market/sectors/sector_0/constituents?limit=2", models.SectorDetailSnapshot, 2 * 60),
+])
+def test_market_browsing_cache_expires_at_expected_ttl(market_api, monkeypatch, route, table, ttl):
+    from app.providers import cache_service
+
+    client, provider, engine = market_api
+    now = NOW.timestamp()
+    monkeypatch.setattr(cache_service, "time", lambda: now)
+    first = client.get(route)
+    with engine.connect() as connection:
+        assert connection.execute(table.__table__.select()).one().fetched_at == now
+    now += ttl - 1
+    assert client.get(route).headers["X-Market-Cache"] == "HIT"
+    now += 1
+    provider.offline = True
+    stale = client.get(route)
+    assert stale.headers["X-Market-Cache"] == "STALE"
+    assert stale.json() == first.json()
+
+
+@pytest.mark.parametrize("route", [
+    "/api/market/indices/bj000001/bars", "/api/market/indices/sh00001/bars",
+    "/api/market/indices/sh000001/bars?days=0", "/api/market/indices/sh000001/bars?days=1001",
+    "/api/market/sectors?kind=theme", "/api/market/sectors?limit=0", "/api/market/sectors?limit=101",
+    "/api/market/sectors/sector-1/constituents", "/api/market/sectors/sector_1/constituents?limit=101",
+])
+def test_new_market_routes_validate_paths_and_parameters(market_api, route):
+    client, provider, _ = market_api
+    assert client.get(route).status_code == 422
+    assert not provider.calls
+
+
 def test_cold_failure_and_input_validation(market_api):
     client, provider, _ = market_api
     provider.offline = True
@@ -186,6 +301,15 @@ def test_cold_failure_and_input_validation(market_api):
     assert client.get("/api/stocks/invalid/bars").status_code == 422
     assert client.get(f"/api/stocks/{SYMBOL}/bars?days=1001").status_code == 422
     assert provider.calls == {"global": 1}
+
+
+@pytest.mark.parametrize("route", [
+    "/api/market/indices/sh000001/bars", "/api/market/sectors", "/api/market/sectors/sector_1/constituents",
+])
+def test_market_browsing_cold_upstream_error_returns_503(market_api, route):
+    client, provider, _ = market_api
+    provider.offline = True
+    assert client.get(route).status_code == 503
 
 
 @pytest.mark.parametrize(("symbol", "code", "volume"), [
@@ -250,3 +374,185 @@ def test_http_sector_fallback_labels_total_flow():
     assert source == "sina"
     assert [item.kind for item in flows] == ["industry", "concept"]
     assert [(item.measure, item.net_inflow, item.change_pct) for item in flows] == [("total", 158.2, 1)] * 2
+
+
+def test_tencent_index_bars_paginate_chronologically_and_preserve_volume_units():
+    index_code = "sh000688"
+    calls = []
+    latest = NOW.date()
+
+    def handle(request):
+        assert request.url.host == "proxy.finance.qq.com"
+        assert request.url.path.endswith("/newfqkline/get")
+        code, unit, start, end, count, adjust = request.url.params["param"].split(",")
+        assert (code, unit, start, adjust) == (index_code, "day", "", "")
+        calls.append((end, int(count)))
+        last = date.fromisoformat(end) if end else latest
+        rows = [
+            [(last - timedelta(days=offset)).isoformat(), "10", "11", "12", "9", "1500.9", "", "", "12.5"]
+            for offset in range(int(count))
+        ]
+        return httpx.Response(200, json={"code": 0, "data": {code: {"day": rows}}})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        bars = market_provider.AkshareMarketDataProvider(client, object()).get_index_bars(index_code, 700)
+    assert calls == [("", 640), ((latest - timedelta(days=640)).isoformat(), 60)]
+    assert len(bars) == 700
+    assert [bar.trade_date for bar in bars] == [latest - timedelta(days=age) for age in range(699, -1, -1)]
+    assert (bars[-1].symbol, bars[-1].open, bars[-1].close, bars[-1].high, bars[-1].low) == (
+        index_code, 10, 11, 12, 9,
+    )
+    assert (bars[-1].volume, bars[-1].amount, bars[-1].source) == (1500, 125000, "tencent")
+
+
+@pytest.mark.parametrize(("symbol", "code", "volume"), [
+    ("000001", "sz000001", 1500), ("688981", "sh688981", 15),
+])
+def test_shared_tencent_kline_keeps_stock_volume_conversion(symbol, code, volume):
+    def handle(request):
+        assert request.url.params["param"] == f"{code},day,,,1,"
+        return httpx.Response(200, json={"code": 0, "data": {code: {
+            "day": [[NOW.date().isoformat(), "10", "11", "12", "9", "15"]],
+        }}})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        bar, = market_provider.PublicHttpMarketDataProvider(client).get_bars(symbol, 1)
+    assert (bar.symbol, bar.volume, bar.amount) == (symbol, volume, None)
+
+
+def test_http_overview_reads_six_indices_and_optional_turnover():
+    indices = ("sh000001", "sz399001", "sz399006", "sh000688", "sh000300", "sh000852")
+
+    def handle(request):
+        if request.url.host == "qt.gtimg.cn":
+            assert request.url.path == "/q=" + ",".join(indices)
+            extended = [""] * 38
+            extended[1], extended[3], extended[30], extended[32], extended[37] = (
+                "Test Index", "3000", "20261130150000", "1.5", "12.5",
+            )
+            short = extended[:34]
+            return httpx.Response(200, text="\n".join(
+                f'v_{code}="{"~".join(short if code == "sz399001" else extended)}";' for code in indices
+            ))
+        if request.url.path.endswith("/Market_Center.getHQNodeDataSimple"):
+            return httpx.Response(200, json=[{
+                "symbol": "sh600000", "volume": "100", "ticktime": "15:00:00", "changepercent": "1", "amount": "1200",
+            }])
+        if request.url.path.endswith("/clist/get"):
+            return httpx.Response(200, json={"data": {"diff": [{"f14": "Sector", "f3": "0", "f62": "200"}]}})
+        assert request.url.host == "push2ex.eastmoney.com"
+        return httpx.Response(200, json={"data": {"qdate": 20261130, "tc": 1}})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        overview = market_provider.PublicHttpMarketDataProvider(client).get_overview()
+    assert [index.symbol for index in overview.indices] == list(indices)
+    assert [index.turnover for index in overview.indices] == [125000, None, 125000, 125000, 125000, 125000]
+    assert overview.breadth.turnover == 1200
+
+
+@pytest.mark.parametrize(("kind", "category", "prefix"), [("industry", "0", "sh"), ("concept", "1", "bj")])
+def test_sina_sector_ranking_populates_leader_and_turnover(kind, category, prefix):
+    def handle(request):
+        assert request.url.path.endswith("/MoneyFlow.ssl_bkzj_bk")
+        assert dict(request.url.params) == {"page": "1", "num": "2", "sort": "netamount", "asc": "0", "fenlei": category}
+        return httpx.Response(200, json=[
+            {"cate_type": category, "category": "sector_1", "name": "Sector A", "netamount": "1250",
+             "avg_changeratio": "0.0125", "ts_symbol": prefix + "600000", "ts_name": "Leader",
+             "ts_changeratio": "0.025", "turnover": "123456"},
+            {"cate_type": category, "name": "Sector B", "netamount": "-100", "avg_changeratio": "--"},
+        ])
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        lead, missing = market_provider.AkshareMarketDataProvider(client, object()).get_sectors(kind, 2)
+    assert (lead.kind, lead.code, lead.measure, lead.net_inflow, lead.change_pct, lead.turnover) == (
+        kind, "sector_1", "total", 1250, 1.25, 123456,
+    )
+    assert (lead.leader_symbol, lead.leader_name, lead.leader_change_pct) == ("600000", "Leader", 2.5)
+    assert (missing.code, missing.change_pct, missing.leader_symbol, missing.leader_name, missing.turnover) == (None,) * 5
+
+
+@pytest.mark.parametrize(("kind", "category"), [("industry", "2"), ("concept", "3")])
+def test_sector_ranking_falls_back_to_the_requested_eastmoney_kind(kind, category):
+    hosts = []
+
+    def handle(request):
+        hosts.append(request.url.host)
+        if request.url.path.endswith("/MoneyFlow.ssl_bkzj_bk"):
+            return httpx.Response(200, text="invalid json")
+        assert request.url.params["fs"] == f"m:90 t:{category}"
+        assert request.url.params["pz"] == "1"
+        assert request.url.params["fields"] == "f12,f14,f3,f62"
+        return httpx.Response(200, json={"data": {"diff": {"0": {
+            "f12": "BK0123", "f14": "Sector", "f3": "-1.5", "f62": "500",
+        }}}})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        flow, = market_provider.PublicHttpMarketDataProvider(client).get_sectors(kind, 1)
+    assert hosts == ["vip.stock.finance.sina.com.cn", "push2delay.eastmoney.com"]
+    assert (flow.kind, flow.code, flow.measure, flow.net_inflow, flow.change_pct) == (kind, "BK0123", "main_fund", 500, -1.5)
+
+
+@pytest.mark.parametrize("ticktime", ["14:59:58", None])
+@pytest.mark.parametrize(("order", "asc"), [("desc", "0"), ("asc", "1")])
+def test_sina_sector_detail_parses_constituents_and_as_of(ticktime, order, asc):
+    def handle(request):
+        assert request.url.path.endswith("/Market_Center.getHQNodeData")
+        assert dict(request.url.params) == {
+            "page": "1", "num": "2", "sort": "changepercent", "asc": asc, "node": "sector_1",
+        }
+        return httpx.Response(200, json=[
+            {"code": "000001", "name": "Stock A", "trade": "15.6", "changepercent": "2.5", "volume": "456700",
+             "amount": "1234000", "turnoverratio": "0.45", "ticktime": ticktime},
+            {"code": "600000", "name": "Stock B", "trade": "10", "volume": "--"},
+        ])
+
+    start = datetime.now(market_provider.CHINA)
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        detail = market_provider.AkshareMarketDataProvider(client, object()).get_sector_detail(
+            "sector_1", "concept", "Energy", 2, order=order,
+        )
+    assert (detail.code, detail.name, detail.kind, detail.source) == ("sector_1", "Energy", "concept", "sina")
+    assert detail.as_of.utcoffset() == timedelta(hours=8)
+    if ticktime:
+        assert detail.as_of.time().isoformat() == ticktime
+    else:
+        assert start <= detail.as_of <= datetime.now(market_provider.CHINA)
+    lead, missing = detail.constituents
+    assert lead == SectorConstituent(
+        symbol="000001", name="Stock A", price=15.6, change_pct=2.5, volume=456700,
+        amount=1234000, turnover_rate=0.45, source="sina",
+    )
+    assert (missing.change_pct, missing.volume, missing.amount, missing.turnover_rate) == (None,) * 4
+
+
+def test_sina_sector_detail_rejects_empty_upstream_payload():
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=[]))
+    with httpx.Client(transport=transport) as client:
+        provider = market_provider.PublicHttpMarketDataProvider(client)
+        with pytest.raises(UpstreamError, match="sector constituents"):
+            provider.get_sector_detail("sector_1", "industry")
+
+
+@pytest.mark.parametrize(("order", "po", "code"), [("desc", "1", "BK1234"), ("asc", "0", "bk1234")])
+def test_eastmoney_sector_detail_routes_bk_codes_and_requests_rank_order(order, po, code):
+    def handle(request):
+        assert request.url.path.endswith("/clist/get")
+        assert request.url.host.endswith(".eastmoney.com")
+        query = request.url.params
+        assert (query["fs"], query["fid"], query["po"], query["pz"]) == (f"b:{code}", "f3", po, "2")
+        assert query["fields"] == "f12,f14,f2,f3,f5,f6,f8"
+        rows = [
+            {"f12": "000001", "f14": "Stock A", "f2": 15.6, "f3": -2.5, "f5": 4567, "f6": 1234000, "f8": 0.45},
+            {"f12": "600000", "f14": "Stock B", "f2": 10, "f3": "-"},
+        ]
+        return httpx.Response(200, json={"data": {"diff": {"0": rows[0], "1": rows[1]} if order == "asc" else rows}})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        detail = market_provider.PublicHttpMarketDataProvider(client).get_sector_detail(code, "industry", limit=2, order=order)
+    assert (detail.code, detail.name, detail.source) == (code, code, "eastmoney")
+    lead, missing = detail.constituents
+    assert lead == SectorConstituent(
+        symbol="000001", name="Stock A", price=15.6, change_pct=-2.5, volume=456700,
+        amount=1234000, turnover_rate=0.45, source="eastmoney",
+    )
+    assert (missing.change_pct, missing.volume, missing.amount, missing.turnover_rate) == (None,) * 4

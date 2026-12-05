@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import DateTime, ForeignKey, String
+from sqlalchemy import DateTime, ForeignKey, String, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -29,5 +29,7 @@ class TradeExecution(Base):
     source: Mapped[ExecutionSource] = mapped_column(enum_column(ExecutionSource))
     import_hash: Mapped[str | None] = mapped_column(unique=True)
     exit_reason: Mapped[ExitReason | None] = mapped_column(String(9))
+    right_side_unlocked: Mapped[bool] = mapped_column(default=False, server_default=false())
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     notes: Mapped[str] = mapped_column(default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

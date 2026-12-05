@@ -10,7 +10,10 @@ import type {
   DeviationRead,
   DraftInput,
   EventRead,
+  ExecutionInput,
+  ExecutionMutationResponse,
   ExecutionRead,
+  ExecutionUpdate,
   FinancialSummary,
   GlobalMarket,
   Guidance,
@@ -21,8 +24,19 @@ import type {
   NewsItem,
   PlanRead,
   QuickAssistResponse,
+  ReviewCreate,
+  ReviewGenerateRequest,
+  ReviewGenerateResponse,
+  ReviewPeriod,
+  ReviewRead,
+  ReviewUpdate,
+  SectorDetail,
+  SectorFlow,
   SettingsRead,
   StockQuote,
+  StrategyTemplateCreate,
+  StrategyTemplateRead,
+  StrategyTemplateUpdate,
   Track,
   WatchlistInput,
   WatchlistRead,
@@ -69,6 +83,27 @@ export const api = {
 
   getMarketOverview: (refresh = false) =>
     request<MarketOverview>(`/api/market/overview?refresh=${refresh}`),
+  getIndexBars: (indexCode: string, days = 120, refresh = false) =>
+    request<DailyBar[]>(`/api/market/indices/${encodeURIComponent(indexCode)}/bars?days=${days}&refresh=${refresh}`),
+  getSectors: (kind: "industry" | "concept" = "industry", limit = 30, refresh = false) =>
+    request<SectorFlow[]>(`/api/market/sectors?kind=${kind}&limit=${limit}&refresh=${refresh}`),
+  getSectorDetail: (
+    code: string,
+    kind: "industry" | "concept" = "industry",
+    name = "",
+    limit = 30,
+    refresh = false,
+    order: "desc" | "asc" = "desc"
+  ) => {
+    const q = new URLSearchParams({
+      kind,
+      limit: String(limit),
+      refresh: String(refresh),
+      order,
+    });
+    if (name) q.set("name", name);
+    return request<SectorDetail>(`/api/market/sectors/${encodeURIComponent(code)}/constituents?${q.toString()}`);
+  },
   getGlobalMarket: (refresh = false) =>
     request<GlobalMarket>(`/api/market/global?refresh=${refresh}`),
   getMarketNews: (symbol = "", limit = 30, refresh = false) =>
@@ -188,20 +223,17 @@ export const api = {
     if (track) q.set("track", track);
     return request<ExecutionRead[]>(`/api/ledger/executions?${q.toString()}`);
   },
-  recordExecution: (body: {
-    symbol: string;
-    name?: string;
-    track?: Track | null;
-    side: "BUY" | "SELL";
-    price: number;
-    quantity: number;
-    fee?: number;
-    tax?: number;
-    executed_at?: string;
-    plan_id?: number | null;
-    notes?: string;
-    exit_reason?: "RELIEF" | "STOP_LOSS" | "CORE_EXIT" | "OVERRIDE" | null;
-  }) => request<ExecutionRead>("/api/ledger/executions", { method: "POST", body: JSON.stringify(body) }),
+  recordExecution: (body: ExecutionInput) =>
+    request<ExecutionMutationResponse>("/api/ledger/executions", { method: "POST", body: JSON.stringify(body) }),
+  updateExecution: (executionId: number, body: ExecutionUpdate) =>
+    request<ExecutionMutationResponse>(`/api/ledger/executions/${executionId}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteExecution: (executionId: number, reason = "误录成交撤销") =>
+    request<void>(`/api/ledger/executions/${executionId}?reason=${encodeURIComponent(reason)}`, {
+      method: "DELETE",
+    }),
   previewBrokerImport: (file: File) => {
     const form = new FormData();
     form.append("file", file);
@@ -219,4 +251,54 @@ export const api = {
     logic_stop_text?: string;
     core_exit_rule_text: string;
   }) => request<PlanRead>("/api/ledger/remedy-plan", { method: "POST", body: JSON.stringify(body) }),
+
+  listReviews: (params?: {
+    start_date?: string;
+    end_date?: string;
+    source?: string;
+    period_type?: ReviewPeriod;
+    limit?: number;
+  }) => {
+    const q = new URLSearchParams();
+    if (params?.start_date) q.set("start_date", params.start_date);
+    if (params?.end_date) q.set("end_date", params.end_date);
+    if (params?.source) q.set("source", params.source);
+    if (params?.period_type) q.set("period_type", params.period_type);
+    if (params?.limit) q.set("limit", String(params.limit));
+    const qs = q.toString();
+    return request<ReviewRead[]>(`/api/reviews${qs ? `?${qs}` : ""}`);
+  },
+  getReview: (reviewId: number) => request<ReviewRead>(`/api/reviews/${reviewId}`),
+  createReview: (body: ReviewCreate) =>
+    request<ReviewRead>("/api/reviews", { method: "POST", body: JSON.stringify(body) }),
+  updateReview: (reviewId: number, body: ReviewUpdate) =>
+    request<ReviewRead>(`/api/reviews/${reviewId}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteReview: (reviewId: number) => request<void>(`/api/reviews/${reviewId}`, { method: "DELETE" }),
+  generateReview: (body: ReviewGenerateRequest) =>
+    request<ReviewGenerateResponse>("/api/reviews/generate", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  listStrategies: (track?: Track, includeArchived = false) => {
+    const q = new URLSearchParams();
+    if (track) q.set("track", track);
+    if (includeArchived) q.set("include_archived", "true");
+    const qs = q.toString();
+    return request<StrategyTemplateRead[]>(`/api/strategies${qs ? `?${qs}` : ""}`);
+  },
+  getStrategy: (strategyId: number) => request<StrategyTemplateRead>(`/api/strategies/${strategyId}`),
+  createStrategy: (body: StrategyTemplateCreate) =>
+    request<StrategyTemplateRead>("/api/strategies", { method: "POST", body: JSON.stringify(body) }),
+  updateStrategy: (strategyId: number, body: StrategyTemplateUpdate) =>
+    request<StrategyTemplateRead>(`/api/strategies/${strategyId}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  cloneStrategy: (strategyId: number, name?: string) =>
+    request<StrategyTemplateRead>(`/api/strategies/${strategyId}/clone`, {
+      method: "POST",
+      body: name ? JSON.stringify({ name }) : undefined,
+    }),
+  deleteStrategy: (strategyId: number) => request<void>(`/api/strategies/${strategyId}`, { method: "DELETE" }),
 };

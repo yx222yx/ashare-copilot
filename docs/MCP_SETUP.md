@@ -55,6 +55,8 @@ PYTHONPATH = 'd:\codex&gemini\trade\backend'
 | Read the Watchlist Pool, Track A/B status, and Signals | `list_watchlist`, `get_portfolio_status`, `list_alerts` |
 | Read facts for research and review | `get_stock_context`, `get_market_snapshot`, `get_global_and_news_context`, `get_review_context` |
 | Run and save a price-and-volume Single-Stock Backtest | `run_stock_backtest` |
+| Manage date-indexed trade review archive | `list_trade_reviews`, `save_trade_review` |
+| Manage reusable Strategy Studio templates | `list_strategy_templates`, `upsert_strategy_template` |
 | Record Agent work | `save_ai_analysis`, `save_news_and_macro_brief`, `upsert_watchlist_item`, `submit_plan_draft` |
 
 Call `list_watchlist` first to verify database access. An empty Watchlist Pool is valid. Use `get_portfolio_status` to check that holdings and quotas appear under their own tracks.

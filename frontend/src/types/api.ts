@@ -222,12 +222,46 @@ export interface MarketInstrument {
   price: number;
   change_pct: number | null;
   as_of: string | null;
+  turnover?: number | null;
   source: string;
 }
 
 export interface GlobalMarket {
   as_of: string;
   instruments: MarketInstrument[];
+}
+
+export interface SectorFlow {
+  name: string;
+  kind: "industry" | "concept";
+  net_inflow: number;
+  measure: "main_fund" | "total";
+  change_pct: number | null;
+  code?: string | null;
+  leader_symbol?: string | null;
+  leader_name?: string | null;
+  leader_change_pct?: number | null;
+  turnover?: number | null;
+}
+
+export interface SectorConstituent {
+  symbol: string;
+  name: string;
+  price: number;
+  change_pct: number | null;
+  volume: number | null;
+  amount: number | null;
+  turnover_rate: number | null;
+  source: string;
+}
+
+export interface SectorDetail {
+  code: string;
+  name: string;
+  kind: "industry" | "concept";
+  as_of: string;
+  constituents: SectorConstituent[];
+  source: string;
 }
 
 export interface MarketOverview {
@@ -241,13 +275,7 @@ export interface MarketOverview {
     limit_up: number | null;
     limit_down: number | null;
   };
-  sector_flows: Array<{
-    name: string;
-    kind: "industry" | "concept";
-    net_inflow: number;
-    measure: "main_fund" | "total";
-    change_pct: number | null;
-  }>;
+  sector_flows: SectorFlow[];
   source: string;
 }
 
@@ -474,4 +502,156 @@ export interface ImportResult {
   skipped_rows: Array<{ row_number: number; sheet: string | null; reason: string }>;
   summary: LedgerSummary;
   needs_remedy_plan: string[];
+}
+
+export interface ExecutionInput {
+  symbol: string;
+  name?: string;
+  track?: Track | null;
+  side: "BUY" | "SELL";
+  price: number;
+  quantity: number;
+  fee?: number;
+  tax?: number;
+  executed_at?: string;
+  plan_id?: number | null;
+  notes?: string;
+  exit_reason?: "RELIEF" | "STOP_LOSS" | "CORE_EXIT" | "OVERRIDE" | null;
+  legacy_holding?: boolean;
+  init_stop_loss_price?: number | null;
+  init_logic_stop_text?: string;
+  init_core_exit_rule_text?: string;
+  init_thesis?: string;
+}
+
+export interface ExecutionUpdate {
+  name?: string;
+  track?: Track;
+  price?: number;
+  quantity?: number;
+  fee?: number;
+  tax?: number;
+  notes?: string;
+  plan_id?: number;
+  convert_to_planned?: boolean;
+  correction_reason?: string;
+}
+
+export interface ExecutionMutationResponse {
+  execution: ExecutionRead;
+  holding: Holding | null;
+}
+
+export type ReviewPeriod = "DAILY" | "WEEKLY" | "STAGE";
+
+export interface ReviewRead {
+  id: number;
+  review_date: string;
+  period_type: ReviewPeriod;
+  window_days: number;
+  track: Track | null;
+  title: string;
+  summary: string;
+  key_findings_json: string[];
+  deviation_notes_json: string[];
+  action_items_json: string[];
+  symbols_json: string[];
+  raw_markdown: string;
+  source: PlanSource;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ReviewCreate {
+  review_date: string;
+  period_type?: ReviewPeriod;
+  window_days?: number;
+  track?: Track | null;
+  title: string;
+  summary: string;
+  key_findings_json?: string[];
+  deviation_notes_json?: string[];
+  action_items_json?: string[];
+  symbols_json?: string[];
+  raw_markdown?: string;
+  source?: PlanSource;
+}
+
+export interface ReviewUpdate {
+  review_date?: string;
+  period_type?: ReviewPeriod;
+  window_days?: number;
+  track?: Track | null;
+  title?: string;
+  summary?: string;
+  key_findings_json?: string[];
+  deviation_notes_json?: string[];
+  action_items_json?: string[];
+  symbols_json?: string[];
+  raw_markdown?: string;
+  source?: PlanSource;
+}
+
+export interface ReviewGenerateRequest {
+  days?: number;
+  period_type?: ReviewPeriod;
+  review_date?: string | null;
+  track?: Track | null;
+  question?: string | null;
+  save?: boolean;
+  reasoner?: boolean;
+}
+
+export interface ReviewGenerateResponse {
+  configured: boolean;
+  status: "ok" | "unconfigured" | "error";
+  message: string;
+  model: string | null;
+  review: ReviewRead | null;
+  raw_markdown: string;
+}
+
+export interface StrategyTemplateRead {
+  id: number;
+  name: string;
+  track: Track;
+  description: string;
+  rule_spec: StrategyRuleSpec;
+  default_planned_position_ratio: number;
+  default_first_tranche_ratio: number;
+  is_left_trial: boolean;
+  default_core_exit_rule_text: string;
+  source: PlanSource;
+  version: number;
+  changelog: string;
+  is_archived: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface StrategyTemplateCreate {
+  name: string;
+  track?: Track;
+  description?: string;
+  rule_spec: StrategyRuleSpec;
+  default_planned_position_ratio?: number;
+  default_first_tranche_ratio?: number;
+  is_left_trial?: boolean;
+  default_core_exit_rule_text?: string;
+  source?: PlanSource;
+  changelog?: string;
+}
+
+export interface StrategyTemplateUpdate {
+  name?: string;
+  track?: Track;
+  description?: string;
+  rule_spec?: StrategyRuleSpec;
+  default_planned_position_ratio?: number;
+  default_first_tranche_ratio?: number;
+  is_left_trial?: boolean;
+  default_core_exit_rule_text?: string;
+  source?: PlanSource;
+  changelog?: string;
+  is_archived?: boolean;
 }

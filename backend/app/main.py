@@ -19,6 +19,8 @@ from app.guardrails.sentinel import configure_sentinel_scheduler
 from app.ledger.router import router as ledger_router
 from app.providers.base import MarketDataProvider, UpstreamError
 from app.providers.market_provider import build_market_provider
+from app.reviews.router import router as reviews_router
+from app.strategies.router import router as strategies_router
 
 
 def create_app(
@@ -67,6 +69,8 @@ def create_app(
     application.include_router(catalysts_router)
     application.include_router(ai_router)
     application.include_router(ledger_router)
+    application.include_router(reviews_router)
+    application.include_router(strategies_router)
     return application
 
 

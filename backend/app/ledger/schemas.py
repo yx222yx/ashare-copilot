@@ -32,6 +32,26 @@ class ExecutionInput(ExecutionFields):
     right_side_unlocked: bool = False
     early_breakeven_exit: bool = False
     exit_reason: ExitReason | None = None
+    legacy_holding: bool = False
+    init_stop_loss_price: PositivePrice | None = None
+    init_logic_stop_text: str = ""
+    init_core_exit_rule_text: str = ""
+    init_thesis: str = ""
+
+
+class ExecutionUpdate(InputModel):
+    name: NonBlank | None = None
+    track: Track | None = None
+    price: PositivePrice | None = None
+    quantity: int | None = Field(default=None, gt=0)
+    fee: float | None = Field(default=None, ge=0)
+    tax: float | None = Field(default=None, ge=0)
+    notes: str | None = None
+    plan_id: int | None = Field(default=None, gt=0)
+    convert_to_planned: bool = False
+    init_stop_loss_price: PositivePrice | None = None
+    init_logic_stop_text: str = ""
+    correction_reason: str = ""
 
 
 class ExecutionRead(ExecutionFields):

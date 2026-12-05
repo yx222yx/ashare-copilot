@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings as defaults
 from app.guardrails.models import (
-    LIVE_STATUSES, AlertEvent, PlanDeviation, PlanStatus, PortfolioSettings, Stage, Track,
+    LIVE_STATUSES, AlertEvent, PlanDeviation, PlanDeviationCorrection, PlanStatus, PortfolioSettings, Stage, Track,
     TradePlan, WatchlistItem, utc_now,
 )
 from app.guardrails.schemas import DraftInput, SettingsUpdate, WatchlistInput, WatchlistUpdate
@@ -240,10 +240,12 @@ class GuardrailService:
             self.db.add(deviation)
         return deviation
 
-    def list_deviations(self, symbol: str | None = None) -> list[PlanDeviation]:
+    def list_deviations(self, symbol: str | None = None, include_corrected: bool = False) -> list[PlanDeviation]:
         query = select(PlanDeviation).order_by(PlanDeviation.id.desc())
         if symbol is not None:
             query = query.where(PlanDeviation.symbol == symbol)
+        if not include_corrected:
+            query = query.where(PlanDeviation.id.not_in(select(PlanDeviationCorrection.deviation_id)))
         return list(self.db.scalars(query))
 
     def list_alerts(self, symbol: str | None = None, is_read: bool | None = None) -> list[AlertEvent]:

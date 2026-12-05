@@ -113,6 +113,15 @@ class PlanDeviation(Base):
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
 
+class PlanDeviationCorrection(Base):
+    __tablename__ = "plan_deviation_corrections"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    deviation_id: Mapped[int] = mapped_column(ForeignKey("plan_deviations.id"), unique=True, index=True)
+    reason: Mapped[str] = mapped_column(default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
 # SQLite enforces the audit log even for bulk SQL outside the ORM.
 for operation in ("UPDATE", "DELETE"):
     event.listen(

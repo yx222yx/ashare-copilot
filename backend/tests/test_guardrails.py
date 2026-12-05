@@ -189,6 +189,43 @@ def test_mid_holding_track_switch_checks_quota_and_preserves_deviation(db):
     assert service.list_deviations()[0].reason == "Fundamental trend confirmed"
 
 
+def test_correction_filter_and_immutable_deviation_triggers(db, guardrails_api):
+    from app.guardrails.models import PlanDeviation, PlanDeviationCorrection
+    from app.guardrails.service import GuardrailService
+
+    corrected = PlanDeviation(symbol="000001", deviation_type="UNPLANNED_BUY", reason="Original")
+    open_deviation = PlanDeviation(symbol="000002", deviation_type="UNPLANNED_BUY", reason="Pending")
+    db.add_all([corrected, open_deviation])
+    db.flush()
+    corrected_id = corrected.id
+    db.add(PlanDeviationCorrection(deviation_id=corrected_id, reason="Verified receipt"))
+    db.commit()
+
+    service = GuardrailService(db)
+    assert service.list_deviations() == [open_deviation]
+    assert service.list_deviations("000001", include_corrected=True) == [corrected]
+    db.rollback()
+
+    for sql in (
+        "UPDATE plan_deviations SET reason = 'Modified' WHERE id = ?",
+        "DELETE FROM plan_deviations WHERE id = ?",
+        "INSERT OR REPLACE INTO plan_deviations SELECT * FROM plan_deviations WHERE id = ?",
+    ):
+        with pytest.raises(IntegrityError, match="immutable"):
+            with db.get_bind().begin() as connection:
+                connection.exec_driver_sql(sql, (corrected_id,))
+
+    with pytest.raises(IntegrityError, match="UNIQUE"):
+        db.add(PlanDeviationCorrection(deviation_id=corrected_id))
+        db.commit()
+    db.rollback()
+
+    assert guardrails_api.get("/api/deviations?symbol=000001").json() == []
+    row, = guardrails_api.get("/api/deviations?symbol=000001&include_corrected=true").json()
+    assert (row["id"], row["reason"]) == (corrected_id, "Original")
+    assert guardrails_api.get("/api/deviations?include_corrected=maybe").status_code == 422
+
+
 def quote_at(price, as_of=NOW, symbol="000001"):
     return StockQuote(symbol=symbol, name="Stock", price=price, volume=200, source="test", as_of=as_of)
 

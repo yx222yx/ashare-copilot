@@ -25,6 +25,14 @@ class MarketSnapshot(CachedDataset, Base):
     __tablename__ = "market_snapshots"
 
 
+class SectorRankSnapshot(CachedDataset, Base):
+    __tablename__ = "sector_rank_snapshots"
+
+
+class SectorDetailSnapshot(CachedDataset, Base):
+    __tablename__ = "sector_detail_snapshots"
+
+
 class GlobalMarketSnapshot(CachedDataset, Base):
     __tablename__ = "global_market_snapshots"
 

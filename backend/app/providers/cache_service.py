@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.providers import models
 from app.providers.base import (
     DailyBar, FinancialSummary, GlobalMarket, MarketDataProvider,
-    MarketOverview, NewsItem, StockQuote, UpstreamError,
+    MarketOverview, NewsItem, SectorDetail, SectorFlow, SectorKind, SectorOrder, StockQuote, UpstreamError,
 )
 
 
@@ -82,6 +82,35 @@ class MarketCache:
             timedelta(hours=4), refresh, coverage=days,
         )
         return CacheResult(result.data[-days:], result.status)
+
+    def index_bars(self, index_code: str, days: int, refresh: bool) -> CacheResult[list[DailyBar]]:
+        result = self._get(
+            models.StockDailyBar, f"idx:{index_code}", list[DailyBar],
+            lambda count: self.provider.get_index_bars(index_code, count),
+            timedelta(hours=4), refresh, coverage=days,
+        )
+        return CacheResult(result.data[-days:], result.status)
+
+    def sectors(self, kind: SectorKind, limit: int, refresh: bool) -> CacheResult[list[SectorFlow]]:
+        result = self._get(
+            models.SectorRankSnapshot, kind, list[SectorFlow],
+            lambda count: self.provider.get_sectors(kind, count),
+            timedelta(minutes=2), refresh, coverage=limit,
+        )
+        return CacheResult(result.data[:limit], result.status)
+
+    def sector_detail(
+        self, code: str, kind: SectorKind, name: str, limit: int, refresh: bool, order: SectorOrder = "desc",
+    ) -> CacheResult[SectorDetail]:
+        result = self._get(
+            models.SectorDetailSnapshot, f"{kind}:{code}:{order}", SectorDetail,
+            lambda count: self.provider.get_sector_detail(code, kind, name, count, order=order),
+            timedelta(minutes=2), refresh, coverage=limit,
+        )
+        detail = result.data.model_copy(update={
+            "name": name.strip() or result.data.name, "constituents": result.data.constituents[:limit],
+        })
+        return CacheResult(detail, result.status)
 
     def quote(self, symbol: str, refresh: bool) -> CacheResult[StockQuote]:
         return self._get(

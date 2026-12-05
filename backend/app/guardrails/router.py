@@ -107,8 +107,8 @@ def switch_track(symbol: StockSymbol, data: TrackSwitch, service: Service):
 
 
 @router.get("/deviations", response_model=list[DeviationRead])
-def list_deviations(service: Service, symbol: Symbol | None = None):
-    return service.list_deviations(symbol=symbol)
+def list_deviations(service: Service, symbol: Symbol | None = None, include_corrected: bool = False):
+    return service.list_deviations(symbol=symbol, include_corrected=include_corrected)
 
 
 @router.get("/alerts", response_model=list[AlertRead])

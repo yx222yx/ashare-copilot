@@ -206,6 +206,7 @@ def test_mcp_tool_round_trips(setup):
                 "list_watchlist", "get_portfolio_status", "get_stock_context", "get_market_snapshot",
                 "get_global_and_news_context", "list_alerts", "get_review_context", "run_stock_backtest",
                 "save_ai_analysis", "save_news_and_macro_brief", "upsert_watchlist_item", "submit_plan_draft",
+                "save_trade_review", "list_trade_reviews", "list_strategy_templates", "upsert_strategy_template",
             }
             created = await call(client, "upsert_watchlist_item", symbol=NEW, name="Candidate", track="A")
             updated = await call(
@@ -253,6 +254,59 @@ def test_mcp_tool_round_trips(setup):
                 assert db.get(AIAnalysis, analysis["id"]).source == "codex"
                 assert db.get(CatalystBrief, brief["id"]).affected_symbols_json == [A]
                 assert db.get(BacktestRun, run["run_id"]).metrics_json == run["metrics"]
+
+    asyncio.run(round_trip())
+
+
+def test_mcp_review_and_strategy_round_trips(setup):
+    api, provider, sessions = setup
+    server = create_mcp_server(sessions, lambda client: provider)
+    today = TODAY.isoformat()
+
+    async def round_trip():
+        async with create_connected_server_and_client_session(server) as client:
+            review = await call(
+                client, "save_trade_review", review_date=today, title="Weekly review", summary="Documented deviations",
+                key_findings=["Trend held"], deviation_notes=["Unplanned buy"], action_items=["Check entry"],
+                symbols=[B], track="B", window_days=7, period_type="WEEKLY", raw_markdown="# Findings",
+            )
+            assert review["source"] == "antigravity"
+            assert review["deviation_notes_json"] == ["Unplanned buy"] and review["symbols_json"] == [B]
+            assert api.get(f"/api/reviews/{review['id']}").json() == review
+            await call(
+                client, "save_trade_review", review_date=today, title="Another review", summary="Logged",
+                source="manual",
+            )
+            matching = await call(
+                client, "list_trade_reviews", start_date=today, end_date=today, source="antigravity", limit=1,
+            )
+            assert matching["result"] == [review]
+            for tool, payload in (
+                ("save_trade_review", {"review_date": "invalid", "title": "Bad date", "summary": "Invalid"}),
+                ("list_trade_reviews", {"limit": 0}),
+                ("upsert_strategy_template", {"name": "Invalid", "rule_spec": {"entry_rules": []}}),
+            ):
+                assert (await client.call_tool(tool, payload)).isError
+
+            initial = (await call(client, "list_strategy_templates", track="B"))["result"]
+            assert len(initial) == 1 and initial[0]["source"] == "manual"
+            payload = {"name": "MCP strategy", "rule_spec": RULES, "track": "B"}
+            strategy = await call(client, "upsert_strategy_template", **payload)
+            assert strategy["version"] == 1 and strategy["source"] == "antigravity"
+            assert strategy["rule_spec"]["entry_rules"][0]["type"] == "price_in_range"
+            changed = await call(client, "upsert_strategy_template", **payload, changelog="Refined entry")
+            assert changed["id"] == strategy["id"] and changed["version"] == 2
+            renamed = await call(
+                client, "upsert_strategy_template", **{**payload, "name": "Renamed"}, strategy_id=strategy["id"],
+            )
+            assert renamed["version"] == 3 and renamed["id"] == strategy["id"]
+            assert renamed["name"] == "Renamed"
+            url = f"/api/strategies/{strategy['id']}"
+            assert api.get(url).json() == renamed
+            assert api.put(url, json={"is_archived": True}).status_code == 200
+            assert (await call(client, "list_strategy_templates", track="B"))["result"] == initial
+            rows = (await call(client, "list_strategy_templates", track="B", include_archived=True))["result"]
+            assert rows == [*initial, api.get(url).json()]
 
     asyncio.run(round_trip())
 

@@ -265,11 +265,13 @@ class ContextBuilder:
             },
         })
 
-    def build_review_context(self, days: int = 30, track: Track | None = None, symbol: str | None = None) -> dict:
-        review = self.ledger.get_review_context(days, track, symbol)
+    def build_review_context(
+        self, days: int = 30, track: Track | None = None, symbol: str | None = None, *, end: datetime | None = None,
+    ) -> dict:
+        review = self.ledger.get_review_context(days, track, symbol, end=end)
         summary = [
             f"- **Track {name}** — {len(row.executions)} executions, {len(row.deviations)} Plan Deviations, "
-            f"{len(row.holdings)} current holdings, realized PnL {row.realized_pnl:,.2f} CNY."
+            f"{len(row.holdings)} open holdings, realized PnL {row.realized_pnl:,.2f} CNY."
             for name, row in review.tracks.items()
         ]
         return _bundle("Trade Ledger review", {**review.model_dump(mode="json"), "symbol": symbol}, summary)

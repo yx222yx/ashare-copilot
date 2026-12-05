@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
@@ -12,9 +12,10 @@ from app.guardrails.schemas import Symbol
 from app.guardrails.service import GuardrailValidationError
 from app.ledger.parser import parse_statement
 from app.ledger.schemas import (
-    ExecutionInput, ExecutionRead, ImportBatch, ImportResult, LedgerSummary, RemedyPlanInput, ReviewContext,
+    ExecutionInput, ExecutionRead, ExecutionUpdate, ImportBatch, ImportResult, LedgerSummary, RemedyPlanInput,
+    ReviewContext,
 )
-from app.ledger.service import LedgerService
+from app.ledger.service import DEFAULT_DELETE_REASON, LedgerService
 
 router = APIRouter(prefix="/api/ledger", tags=["ledger"], route_class=GuardrailRoute)
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
@@ -38,6 +39,17 @@ def list_executions(
 @router.post("/executions")
 def record_execution(data: ExecutionInput, service: Service):
     return service.record_execution(data)
+
+
+@router.patch("/executions/{execution_id}")
+def update_execution(execution_id: int, data: ExecutionUpdate, service: Service):
+    return service.update_execution(execution_id, data)
+
+
+@router.delete("/executions/{execution_id}", status_code=204)
+def delete_execution(execution_id: int, service: Service, reason: str = DEFAULT_DELETE_REASON) -> Response:
+    service.delete_execution(execution_id, reason)
+    return Response(status_code=204)
 
 
 def _parse_upload(file: UploadFile) -> ImportBatch:
