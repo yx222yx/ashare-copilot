@@ -26,3 +26,19 @@ Records autonomous architectural, data-source, and UX decisions made during T01â
 1. **Moving-Average Cost & Unmatched Sells**: Position cost basis uses moving-average acquisition cost including buy charges; any historical sell whose prior buys were not imported is still accepted and flagged as `unmatched_sell_shares` rather than rejected.
 2. **Automatic Early-Exit Detection & Track Switch Basis**: Automatic early breakeven exit detection flags full liquidations occurring within a 1% band around average cost or relief price when `Two-Stage Exit` rules were active. Mid-hold track switches carry open cost basis forward to the target track while preserving prior realized PnL in the original track.
 
+## T04 â€” ContextBuilder & Local MCP Server (#5)
+1. **MCP SDK 1.x Pin (`mcp<2`)**: Pinned `mcp>=1.0,<2.0` in `backend/pyproject.toml` because MCP Python SDK 2.x renamed/removed `mcp.server.fastmcp.FastMCP`.
+2. **Router Mounting & Graceful Outage**: `/api/context/*` routes are mounted onto the FastAPI app (via `app.api.market` router aggregation) and return explicit `UNAVAILABLE` markers for upstream market sections when offline while keeping local DB facts readable.
+
+## Backend Code Review Dispositions (Post-T04)
+- **Fixed immediately**:
+  - Single open-position track resolution in `TradeLedger` (drafts no longer pull an existing holding into a second track; deleting a `WatchlistItem` while holding/active is blocked).
+  - Unplanned holding coverage requires an `ACTIVE` plan (`LOCKED` entry plans no longer hide `needs_remedy_plan` or block `Remedy Plan` stop-loss attachment).
+  - Plan matching checks `executed_at >= plan.locked_at` so backfilled historical fills cannot falsely activate future plans.
+  - `Remedy Plan` activation checks aggregate track quota and records `OVER_ALLOCATED` when over cap while preserving stop-loss protection.
+  - Split relief sales compare cumulative sold quantity against initial position relief allowance and log `PlanDeviation` on excess or explicit override.
+  - Broker import upload capped at 5 MB; `.gitignore` ignores all SQLite WAL/SHM/journal sidecars.
+- **Deferred / Conscious Trade-offs for Human Review**:
+  - **Local REST Confirmation Boundary**: Local FastAPI `/lock` and `/remedy-plan` routes assume trusted localhost single-user access (no bearer token required), while MCP exposes only `submit_plan_draft`.
+  - **ST & Partial Backtest Window Handling**: `BacktestRequest` remains manual/explicit on `is_st` (`False` default) and evaluates available cached bars; automatic historical ST status lookup and unfinished-session filtering can be added in a future refinement if needed.
+

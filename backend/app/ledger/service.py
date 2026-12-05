@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
+from decimal import Decimal
 from heapq import merge
 from math import isclose
 
@@ -11,7 +12,9 @@ from app.guardrails.models import (
     LIVE_STATUSES, DeviationType, PlanDeviation, PortfolioSettings, Track, TradePlan, WatchlistItem, utc_now,
 )
 from app.guardrails.schemas import DeviationRead, PlanRead, as_utc
-from app.guardrails.service import GuardrailConflict, GuardrailNotFound, GuardrailValidationError, guardrail_write
+from app.guardrails.service import (
+    GuardrailConflict, GuardrailNotFound, GuardrailService, GuardrailValidationError, guardrail_write,
+)
 from app.ledger.models import ExecutionSource, TradeExecution
 from app.ledger.parser import hash_rows
 from app.ledger.schemas import (
@@ -20,7 +23,6 @@ from app.ledger.schemas import (
 )
 
 DEFAULT_CAPITAL = 500_000.0
-RELIEF_PRICE_TOLERANCE = 0.01
 TRACKS: tuple[Track, ...] = ("A", "B")
 
 
@@ -75,10 +77,14 @@ class LedgerService:
     def _watchlist(self, symbol: str) -> WatchlistItem | None:
         return self.db.scalar(select(WatchlistItem).where(WatchlistItem.symbol == symbol))
 
-    def _live_plan(self, symbol: str, track: Track | None = None) -> TradePlan | None:
+    def _live_plan(
+        self, symbol: str, track: Track | None = None, locked_by: datetime | None = None,
+    ) -> TradePlan | None:
         query = select(TradePlan).where(TradePlan.symbol == symbol, TradePlan.status.in_(LIVE_STATUSES))
         if track is not None:
             query = query.where(TradePlan.track == track)
+        if locked_by is not None:
+            query = query.where(or_(TradePlan.locked_at.is_(None), TradePlan.locked_at <= locked_by))
         return self.db.scalar(query.order_by((TradePlan.status == "ACTIVE").desc(), TradePlan.id.desc()))
 
     def _execution_history(self, symbol: str | None):
@@ -93,7 +99,7 @@ class LedgerService:
             query = query.where(PlanDeviation.symbol == symbol)
         return self.db.scalars(query)
 
-    def _position(self, symbol: str, track: Track, at: datetime | None = None) -> Position:
+    def _positions(self, symbol: str, at: datetime | None = None) -> dict[tuple[str, Track], Position]:
         positions = defaultdict(Position)
         switches = (row for row in self._deviation_history(symbol) if row.deviation_type == "TRACK_SWITCH")
         for event in merge(self._execution_history(symbol), switches, key=_event_key):
@@ -103,7 +109,13 @@ class LedgerService:
                 _move_position(positions, event)
             else:
                 positions[symbol, event.track or "A"].apply(event)
-        return positions[symbol, track]
+        return positions
+
+    def _position(self, symbol: str, track: Track, at: datetime | None = None) -> Position:
+        return self._positions(symbol, at).get((symbol, track), Position())
+
+    def open_track(self, symbol: str) -> Track | None:
+        return next((track for (_, track), position in self._positions(symbol).items() if position.shares), None)
 
     def _track_at(self, symbol: str, current_track: Track, at: datetime) -> Track:
         track = current_track
@@ -117,6 +129,8 @@ class LedgerService:
         if not position.shares:
             return None
         plan = self._live_plan(symbol, track)
+        if plan is not None and plan.status != "ACTIVE":
+            plan = None
         return Holding(
             symbol=symbol, name=position.name, track=track, shares=position.shares,
             avg_cost=position.avg_cost, cost_value=position.cost, exposure_ratio=position.cost / self._capital(),
@@ -254,8 +268,9 @@ class LedgerService:
             position = self._position(data.symbol, track)
             if not position.shares:
                 raise GuardrailConflict("A Remedy Plan requires an open holding")
-            if self._live_plan(data.symbol):
-                raise GuardrailConflict("A live Trade Plan already exists for this symbol")
+            active_plan = self._live_plan(data.symbol)
+            if active_plan is not None and active_plan.status == "ACTIVE":
+                raise GuardrailConflict("An Active Trade Plan already exists for this symbol")
             plan = TradePlan(
                 **data.model_dump(exclude={"track"}), name=position.name, track=track,
                 status="ACTIVE", is_remedy=True, locked_at=utc_now(),
@@ -263,6 +278,18 @@ class LedgerService:
             )
             self.db.add(plan)
             self.db.flush()
+            ratios = self.db.scalars(select(TradePlan.planned_position_ratio).where(
+                TradePlan.track == track, TradePlan.status == "ACTIVE",
+            ))
+            allocated = sum(Decimal(str(ratio)) for ratio in ratios)
+            cap = GuardrailService(self.db).track_cap(track)
+            if allocated > Decimal(str(cap)):
+                self.db.add(PlanDeviation(
+                    symbol=plan.symbol, plan_id=plan.id, deviation_type="OVER_ALLOCATED", to_track=track,
+                    reason="Remedy Plan activation exceeded the track quota",
+                    occurred_at=plan.locked_at,
+                    details_json={"allocated_ratio": float(allocated), "track_max_ratio": cap},
+                ))
             return {"plan": PlanRead.model_validate(plan), "holding": self._holding(data.symbol, track, position)}
 
     def _deviation(self, row: TradeExecution, kind: DeviationType, reason: str, **details) -> None:
@@ -288,25 +315,36 @@ class LedgerService:
                 bought_ratio=ratio, first_tranche_ratio=plan.first_tranche_ratio,
             )
 
-    def _check_relief_exit(
-        self, row: TradeExecution, plan: TradePlan, before: Position, data: ExecutionInput,
-    ) -> None:
-        if not before.shares or not plan.relief_exit_ratio or not plan.core_exit_rule_text.strip():
-            return
-        if data.exit_reason in ("CORE_EXIT", "STOP_LOSS", "OVERRIDE") or (
+    @staticmethod
+    def _is_core_or_stop_exit(row: TradeExecution, plan: TradePlan) -> bool:
+        return row.exit_reason in ("CORE_EXIT", "STOP_LOSS") or (
             plan.stop_loss_price is not None and row.price <= plan.stop_loss_price
-        ):
-            return
-        near_relief = any(
-            abs(row.price - target) <= RELIEF_PRICE_TOLERANCE * target
-            for target in (before.avg_cost, plan.relief_exit_price) if target
         )
-        sold_ratio = row.quantity / before.shares
-        if sold_ratio > plan.relief_exit_ratio and (
-            near_relief or data.exit_reason == "RELIEF" or data.early_breakeven_exit
-        ):
+
+    def _check_relief_exit(self, row: TradeExecution, plan: TradePlan, before: Position) -> None:
+        if not before.shares or not plan.relief_exit_ratio or self._is_core_or_stop_exit(row, plan):
+            return
+
+        initial_bought_shares = sold_shares = 0
+        has_exit = False
+        executions = self.db.scalars(select(TradeExecution).where(
+            TradeExecution.plan_id == plan.id,
+        ).order_by(TradeExecution.executed_at, TradeExecution.id))
+        for execution in executions:
+            if execution.side == "BUY":
+                if not has_exit:
+                    initial_bought_shares += execution.quantity
+            elif initial_bought_shares:
+                has_exit = True
+                if not self._is_core_or_stop_exit(execution, plan):
+                    sold_shares += execution.quantity
+
+        sold_ratio = sold_shares / initial_bought_shares if initial_bought_shares else 0.0
+        if row.exit_reason == "OVERRIDE" or sold_ratio > plan.relief_exit_ratio:
             self._deviation(
-                row, "EARLY_BREAKEVEN_EXIT", "Sale exceeded the planned Two-Stage Exit relief reduction",
+                row, "EARLY_BREAKEVEN_EXIT",
+                "Sale overrode the planned exit rules" if row.exit_reason == "OVERRIDE"
+                else "Cumulative sales exceeded the planned Two-Stage Exit relief reduction",
                 sold_ratio=sold_ratio, relief_exit_ratio=plan.relief_exit_ratio, avg_cost=before.avg_cost,
             )
 
@@ -314,16 +352,28 @@ class LedgerService:
         self, data: ExecutionInput, source: ExecutionSource = "MANUAL", import_hash: str | None = None,
     ) -> tuple[TradeExecution, Holding | None]:
         item = self._watchlist(data.symbol)
+        open_track = self.open_track(data.symbol)
         if data.plan_id is None:
-            plan = self._live_plan(data.symbol)
+            plan = self._live_plan(
+                data.symbol, open_track, locked_by=data.executed_at if data.side == "BUY" else None,
+            )
         else:
             plan = self.db.get(TradePlan, data.plan_id)
             if plan is None:
                 raise GuardrailNotFound("Trade Plan not found")
             if plan.symbol != data.symbol:
                 raise GuardrailValidationError("Trade Plan must match the execution symbol")
+            if plan.status == "DRAFT":
+                raise GuardrailValidationError("An execution cannot be linked to a Strategy Draft")
+            if open_track is not None and plan.track != open_track:
+                raise GuardrailConflict("Trade Plan must match the open holding's track")
+            if data.side == "BUY" and plan.status in LIVE_STATUSES and plan.locked_at is not None:
+                if data.executed_at < as_utc(plan.locked_at):
+                    plan = None
         live_plan = plan if plan and plan.status in LIVE_STATUSES else None
-        current_track = (plan.track if plan else item.track if item else data.track) or "A"
+        current_track = open_track or (live_plan.track if live_plan else None) or (
+            item.track if item else data.track
+        ) or "A"
         track = self._track_at(data.symbol, current_track, data.executed_at)
         before = self._position(data.symbol, track, data.executed_at) if data.side == "SELL" else Position()
 
@@ -331,6 +381,7 @@ class LedgerService:
             **data.model_dump(include={"symbol", "side", "price", "quantity", "fee", "tax", "executed_at", "notes"}),
             name=data.name or (plan.name if plan else item.name if item else data.symbol),
             track=track, plan_id=plan.id if plan else None, source=source, import_hash=import_hash,
+            exit_reason=data.exit_reason,
         )
         self.db.add(row)
         self.db.flush()
@@ -350,7 +401,7 @@ class LedgerService:
                 self._check_left_trial(row, live_plan, data.right_side_unlocked)
         else:
             if live_plan and live_plan.status == "ACTIVE":
-                self._check_relief_exit(row, live_plan, before, data)
+                self._check_relief_exit(row, live_plan, before)
                 if before.shares and not after.shares:
                     live_plan.status = "CLOSED"
             if before.shares and not after.shares and item and item.track == current_track and item.stage == "HOLDING":

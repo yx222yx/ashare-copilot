@@ -154,7 +154,11 @@ class GuardrailService:
             setattr(item, key, value)
 
     def delete_watchlist(self, symbol: str) -> None:
+        from app.ledger.service import LedgerService
+
         with guardrail_write(self.db):
+            if self.live_plans(symbol) or LedgerService(self.db).open_track(symbol) is not None:
+                raise GuardrailConflict("Cannot delete a watchlist item with a live Trade Plan or open holding")
             result = self.db.execute(delete(WatchlistItem).where(WatchlistItem.symbol == symbol))
             if not result.rowcount:
                 raise GuardrailNotFound("Watchlist item not found")
@@ -192,12 +196,12 @@ class GuardrailService:
                 raise GuardrailConflict("Only a Strategy Draft can be locked")
             self._validate_for_lock(plan)
             self._require_same_track(plan.symbol, plan.track, self._watchlist_item(plan.symbol))
-            self._check_quota(plan.track, [plan.planned_position_ratio], self._track_cap(plan.track))
+            self._check_quota(plan.track, [plan.planned_position_ratio], self.track_cap(plan.track))
             plan.status = "LOCKED"
             plan.locked_at = utc_now()
         return plan
 
-    def _track_cap(self, track: Track) -> float:
+    def track_cap(self, track: Track) -> float:
         settings = self._settings()
         return settings.track_a_max_ratio if track == "A" else settings.track_b_max_ratio
 
@@ -221,7 +225,7 @@ class GuardrailService:
                 raise GuardrailConflict("The symbol is already in the destination track")
             self._check_quota(
                 to_track, [plan.planned_position_ratio for plan in plans if plan.track != to_track],
-                self._track_cap(to_track),
+                self.track_cap(to_track),
             )
             if item is not None:
                 item.track = to_track

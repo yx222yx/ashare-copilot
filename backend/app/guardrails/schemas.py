@@ -3,7 +3,7 @@ from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
 
-from app.api.market import SYMBOL_PATTERN
+from app.api.dependencies import SYMBOL_PATTERN
 from app.guardrails.models import DeviationType, GuidanceState, PlanSource, PlanStatus, Severity, Stage, Track
 
 Symbol = Annotated[str, StringConstraints(pattern=rf"^{SYMBOL_PATTERN}$")]

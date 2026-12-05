@@ -1,0 +1,285 @@
+import asyncio
+import json
+from datetime import timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+from mcp.shared.memory import create_connected_server_and_client_session
+from sqlalchemy import func, select
+from sqlalchemy.engine import URL
+
+from app.ai.models import AIAnalysis
+from app.backtest.models import BacktestRun
+from app.catalysts.models import CatalystBrief
+from app.catalysts.schemas import EventCreate
+from app.catalysts.service import create_event
+from app.context import ContextBuilder
+from app.db.base import make_engine
+from app.guardrails.models import MARKET_TIMEZONE, AlertEvent, TradePlan, utc_now
+from app.guardrails.schemas import DraftInput
+from app.guardrails.service import GuardrailService
+from app.ledger.models import TradeExecution
+from app.ledger.schemas import ExecutionInput
+from app.ledger.service import LedgerService
+from app.main import create_app
+from app.mcp_server import create_mcp_server
+from app.providers.base import DailyBar, FinancialSummary, NewsItem, StockQuote
+from app.providers.cache_service import MarketCache
+from test_market_provider import StubMarketDataProvider
+
+A, B, NEW = "000001", "600000", "300001"
+NOW = utc_now() - timedelta(seconds=1)
+TODAY = NOW.astimezone(MARKET_TIMEZONE).date()
+DRAFT = {
+    "symbol": NEW, "name": "Candidate", "track": "A",
+    "planned_position_ratio": 0.1, "first_tranche_ratio": 0.03, "stop_loss_price": 8,
+}
+ANALYSIS = {
+    "symbol": A, "source": "codex", "topic": "Trend",
+    "summary": "Reviewed the trend", "key_points": ["Price trend"], "risks": ["Liquidity"],
+}
+BRIEF = {
+    "source": "antigravity", "title": "Macro update", "global_drivers": "Global drivers",
+    "affected_sectors": ["Energy"], "affected_symbols": [A], "summary": "Sector update", "risks": "Volatility",
+}
+RULES = {"entry_rules": [{"type": "price_in_range", "min_price": 8, "max_price": 12}]}
+
+
+class ContextProvider(StubMarketDataProvider):
+    def get_quote(self, symbol):
+        self._next("quote")
+        return StockQuote(symbol=symbol, name="Test Stock", price=10, volume=200, as_of=NOW, source="stub")
+
+    def get_bars(self, symbol, days):
+        self._next("bars")
+        self.bars_requests.append((symbol, days))
+        return [
+            DailyBar(
+                symbol=symbol, trade_date=TODAY - timedelta(days=age),
+                open=10, close=10, high=12 if age < 30 else 15, low=8 if age < 30 else 6,
+                volume=100, source="stub",
+            )
+            for age in range(days - 1, -1, -1)
+        ]
+
+    def get_financials(self, symbol):
+        self._next("financials")
+        return [
+            FinancialSummary(symbol=symbol, report_date=TODAY - timedelta(days=90 * age), eps=age, source="stub")
+            for age in (3, 0, 4, 2, 1)
+        ]
+
+    def get_news(self, symbol, limit):
+        self._next("news")
+        return [
+            NewsItem(title=title, published_at=NOW - timedelta(hours=age), symbol=symbol, source="stub")
+            for title, age in (("Current news", 2), ("Old news", 72))
+        ]
+
+
+@pytest.fixture
+def setup(tmp_path):
+    engine = make_engine(URL.create("sqlite", database=str(tmp_path / "mcp.db")).render_as_string())
+    provider = ContextProvider()
+    app = create_app(provider=provider, bind=engine)
+    try:
+        with TestClient(app) as client:
+            sessions = app.state.session_factory
+            with sessions() as db:
+                service = GuardrailService(db)
+                live = service.create_or_update_draft(DraftInput(
+                    **{**DRAFT, "symbol": A}, core_exit_rule_text="Exit on trend breakdown",
+                ))
+                service.lock_plan(live.id)
+                service.close_plan(service.create_or_update_draft(DraftInput(**{**DRAFT, "symbol": A})).id)
+                for symbol, track in ((A, "A"), (B, "B")):
+                    LedgerService(db).record_execution(ExecutionInput(
+                        symbol=symbol, track=track, side="BUY", price=10,
+                        quantity=100, executed_at=live.locked_at if symbol == A else NOW,
+                    ))
+                for age, symbol, read in ((1, A, False), (2, B, True), (48, B, True)):
+                    db.add(AlertEvent(
+                        symbol=symbol, signal_type="STOP_LOSS", severity="CRITICAL",
+                        message="Signal", guidance_state="TRIGGER_STOP_LOSS", is_read=read,
+                        created_at=NOW - timedelta(hours=age),
+                    ))
+                db.commit()
+                for title, symbols, age in (("Relevant", [A], 1), ("Other stock", [B], 1), ("Expired", [A], 72)):
+                    create_event(db, EventCreate(
+                        title=title, summary="Manual note", event_type="STOCK", symbols_json=symbols,
+                        published_at=NOW - timedelta(hours=age),
+                    ))
+            yield client, provider, sessions
+    finally:
+        engine.dispose()
+
+
+def test_builder_facts_and_markdown(setup):
+    _, provider, sessions = setup
+    with sessions() as db:
+        builder = ContextBuilder(db, MarketCache(db, provider))
+        market = builder.build_market_context()
+        assert market["market_overview"]["breadth"]["advancing"] == 20
+        assert market["sector_flows"][0]["name"] == "Energy"
+        assert market["global_market"]["instruments"][0]["symbol"] == "SPX"
+        assert market["recent_alert_count"] == 2
+        assert "## Sector flows" in market["markdown"]
+        stock = builder.build_stock_context(A)
+        indicators = stock["technicals"]
+        assert indicators["bar_count"] == 60
+        assert [indicators[name] for name in ("ma5", "ma10", "ma20")] == [10, 10, 10]
+        assert indicators["distance_from_20d_high_pct"] == pytest.approx((10 / 12 - 1) * 100)
+        assert indicators["distance_from_20d_low_pct"] == 25
+        assert indicators["distance_from_60d_high_pct"] == pytest.approx((10 / 15 - 1) * 100)
+        assert indicators["distance_from_60d_low_pct"] == pytest.approx((10 / 6 - 1) * 100)
+        assert indicators["vol_ratio_5"] == 2
+        assert [row["eps"] for row in stock["financials"]] == [0, 1, 2, 3]
+        assert stock["watchlist_item"]["stage"] == "HOLDING"
+        assert [row["status"] for row in stock["live_plans"]] == ["ACTIVE"]
+        assert [row["status"] for row in stock["historical_plans"]] == ["CLOSED"]
+        assert stock["guidance"][0]["data"]["guidance_state"] == "HOLD_PLAN_INTACT"
+        assert stock["recent_executions"][0]["side"] == "BUY"
+        assert json.loads(json.dumps(stock)) == stock
+        news = builder.build_global_and_news_context(hours=48, symbol=A)
+        assert [row["title"] for row in news["provider_news"]] == ["Current news"]
+        assert [row["title"] for row in news["manual_events"]] == ["Relevant"]
+        assert news["tracks"]["B"] == {"holding_symbols": [B], "watchlist_symbols": [B]}
+        review = builder.build_review_context(days=5, track="B", symbol=B)
+        assert list(review["tracks"]) == ["B"]
+        assert review["tracks"]["B"]["deviation_counts"] == {"UNPLANNED_BUY": 1}
+        assert "**Track B**" in review["markdown"]
+
+
+@pytest.mark.parametrize(("route", "title"), [
+    ("/market", "Market context"),
+    (f"/stock/{A}", f"Stock context — {A}"),
+    ("/global-news?hours=48&symbol=", "Global markets and news"),
+    ("/review?days=5&track=&symbol=", "Trade Ledger review"),
+])
+def test_rest_formats(setup, route, title):
+    client, _, _ = setup
+    url = f"/api/context{route}"
+    suffix = "&" if "?" in url else "?"
+    response = client.get(url)
+    assert response.status_code == 200, response.text
+    assert response.json()["markdown"].startswith(f"# {title}\n")
+    markdown = client.get(f"{url}{suffix}format=markdown")
+    assert markdown.status_code == 200
+    assert markdown.headers["content-type"].startswith("text/markdown")
+    assert markdown.text.startswith(f"# {title}\n")
+
+
+@pytest.mark.parametrize("warm_cache", [False, True])
+def test_upstream_outage_preserves_local_context(setup, warm_cache):
+    client, provider, _ = setup
+    routes = ("/market", f"/stock/{A}", "/global-news")
+    if warm_cache:
+        for route in routes:
+            assert client.get(f"/api/context{route}").is_success
+    provider.offline = True
+    market, stock, news = (client.get(f"/api/context{route}?refresh=true").json() for route in routes)
+    assert market["market_overview_status"] == market["global_market_status"] == "UNAVAILABLE"
+    assert market["market_overview"] is None and market["recent_alert_count"] == 2
+    assert stock["quote_status"] == stock["technicals_status"] == stock["financials_status"] == "UNAVAILABLE"
+    assert stock["quote"] is None and stock["technicals"]["ma5"] is None
+    assert stock["live_plans"][0]["status"] == "ACTIVE"
+    assert stock["guidance"][0]["status"] == "UNAVAILABLE"
+    assert news["provider_news_status"] == "UNAVAILABLE" and news["provider_news"] == []
+    assert news["manual_events"] and news["tracks"]["A"]["holding_symbols"] == [A]
+    assert "UNAVAILABLE" in stock["markdown"]
+
+
+async def call(client, tool, **arguments):
+    result = await client.call_tool(tool, arguments)
+    assert not result.isError, result.content
+    return result.structuredContent
+
+
+def test_mcp_tool_round_trips(setup):
+    _, provider, sessions = setup
+    server = create_mcp_server(sessions, lambda client: provider)
+
+    async def round_trip():
+        async with create_connected_server_and_client_session(server) as client:
+            tools = await client.list_tools()
+            assert {tool.name for tool in tools.tools} == {
+                "list_watchlist", "get_portfolio_status", "get_stock_context", "get_market_snapshot",
+                "get_global_and_news_context", "list_alerts", "get_review_context", "run_stock_backtest",
+                "save_ai_analysis", "save_news_and_macro_brief", "upsert_watchlist_item", "submit_plan_draft",
+            }
+            created = await call(client, "upsert_watchlist_item", symbol=NEW, name="Candidate", track="A")
+            updated = await call(
+                client, "upsert_watchlist_item", symbol=NEW, name="Candidate", track="A", stage="READY", tags=["trend"],
+            )
+            assert created["id"] == updated["id"]
+            watchlist = await call(client, "list_watchlist", track="A", stage="READY")
+            assert [(item["symbol"], item["tags_json"]) for item in watchlist["result"]] == [(NEW, ["trend"])]
+            rejected = await client.call_tool(
+                "upsert_watchlist_item", {"symbol": NEW, "name": "Candidate", "track": "B"},
+            )
+            assert rejected.isError
+
+            draft = await call(client, "submit_plan_draft", **DRAFT, rule_spec=RULES)
+            assert draft["status"] == "DRAFT" and draft["rule_spec_json"] == RULES
+            portfolio = (await call(client, "get_portfolio_status"))["tracks"]
+            assert portfolio["A"]["quota"] == {"max_ratio": 0.75, "allocated_ratio": 0.1, "remaining_ratio": 0.65}
+            assert portfolio["B"]["quota"] == {"max_ratio": 0.25, "allocated_ratio": 0, "remaining_ratio": 0.25}
+            assert portfolio["A"]["exposure_ratio"] == portfolio["B"]["exposure_ratio"] == 1000 / 500000
+            a, b = (portfolio[track]["holdings"][0] for track in ("A", "B"))
+            assert (a["symbol"], a["needs_remedy_plan"], a["guidance"]["status"]) == (A, False, "AVAILABLE")
+            assert (b["symbol"], b["needs_remedy_plan"], b["guidance"]) == (B, True, None)
+
+            analysis = await call(client, "save_ai_analysis", **ANALYSIS, plan_id=a["plan_id"])
+            brief = await call(client, "save_news_and_macro_brief", **BRIEF)
+            stock = await call(client, "get_stock_context", symbol=A)
+            assert stock["recent_analyses"][0]["id"] == analysis["id"]
+            assert stock["recent_briefs"][0]["id"] == brief["id"]
+            assert (await call(client, "get_market_snapshot"))["recent_alert_count"] == 2
+            news = await call(client, "get_global_and_news_context", symbol=A, hours=48)
+            assert news["recent_briefs"][0]["id"] == brief["id"]
+            alerts = await call(client, "list_alerts")
+            assert [row["is_read"] for row in alerts["result"]] == [False]
+            assert len((await call(client, "list_alerts", unread_only=False))["result"]) == 3
+            review = await call(client, "get_review_context", days=30, track="A", symbol=A)
+            assert list(review["tracks"]) == ["A"] and review["tracks"]["A"]["executions"][0]["symbol"] == A
+            run = await call(
+                client, "run_stock_backtest", symbol=NEW, rule_spec=RULES, plan_id=draft["id"],
+                start_date=(TODAY - timedelta(days=12)).isoformat(), end_date=TODAY.isoformat(),
+            )
+            assert run["trade_summary"] == {"buy_count": 1, "sell_count": 0}
+            assert run["trades"][0]["side"] == "BUY"
+            with sessions() as db:
+                assert db.get(TradePlan, draft["id"]).status == "DRAFT"
+                assert db.get(AIAnalysis, analysis["id"]).source == "codex"
+                assert db.get(CatalystBrief, brief["id"]).affected_symbols_json == [A]
+                assert db.get(BacktestRun, run["run_id"]).metrics_json == run["metrics"]
+
+    asyncio.run(round_trip())
+
+
+def test_mcp_draft_safety_and_source_validation(setup):
+    _, provider, sessions = setup
+    server = create_mcp_server(sessions, lambda client: provider)
+
+    async def attempt_writes():
+        async with create_connected_server_and_client_session(server) as client:
+            for status in ("LOCKED", "ACTIVE"):
+                result = await call(
+                    client, "submit_plan_draft", **DRAFT, status=status, locked=True, active=True, is_remedy=True,
+                )
+                assert result["status"] == "DRAFT" and result["locked_at"] is None
+                assert result["is_remedy"] is False
+            for tool, payload in (
+                ("submit_plan_draft", DRAFT), ("save_ai_analysis", ANALYSIS), ("save_news_and_macro_brief", BRIEF),
+            ):
+                result = await client.call_tool(tool, {**payload, "source": "unrecognized", "status": "LOCKED"})
+                assert result.isError
+
+    asyncio.run(attempt_writes())
+    with sessions() as db:
+        drafts = list(db.scalars(select(TradePlan).where(TradePlan.symbol == NEW)))
+        assert [draft.status for draft in drafts] == ["DRAFT", "DRAFT"]
+        assert all(draft.locked_at is None for draft in drafts)
+        assert db.scalar(select(func.count(AIAnalysis.id))) == 0
+        assert db.scalar(select(func.count(CatalystBrief.id))) == 0
+        assert db.scalar(select(func.count(TradeExecution.id))) == 2

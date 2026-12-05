@@ -1,6 +1,6 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
@@ -17,6 +17,7 @@ from app.ledger.schemas import (
 from app.ledger.service import LedgerService
 
 router = APIRouter(prefix="/api/ledger", tags=["ledger"], route_class=GuardrailRoute)
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 
 
 def get_service(db: Db) -> LedgerService:
@@ -40,8 +41,11 @@ def record_execution(data: ExecutionInput, service: Service):
 
 
 def _parse_upload(file: UploadFile) -> ImportBatch:
+    content = file.file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "Broker statement upload exceeds 5 MB")
     try:
-        return parse_statement(file.filename or "", file.file.read())
+        return parse_statement(file.filename or "", content)
     except ValueError as error:
         raise GuardrailValidationError(str(error)) from error
 

@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from sqlalchemy import DateTime, ForeignKey
+from sqlalchemy import DateTime, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -9,6 +9,7 @@ from app.guardrails.models import Track, enum_column, utc_now
 
 Side = Literal["BUY", "SELL"]
 ExecutionSource = Literal["MANUAL", "BROKER_IMPORT"]
+ExitReason = Literal["RELIEF", "STOP_LOSS", "CORE_EXIT", "OVERRIDE"]
 
 
 class TradeExecution(Base):
@@ -27,5 +28,6 @@ class TradeExecution(Base):
     plan_id: Mapped[int | None] = mapped_column(ForeignKey("trade_plans.id"))
     source: Mapped[ExecutionSource] = mapped_column(enum_column(ExecutionSource))
     import_hash: Mapped[str | None] = mapped_column(unique=True)
+    exit_reason: Mapped[ExitReason | None] = mapped_column(String(9))
     notes: Mapped[str] = mapped_column(default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)

@@ -21,6 +21,7 @@ NOW = datetime(2026, 11, 30, 2, 0, tzinfo=UTC)
 @pytest.fixture
 def db():
     from app.guardrails import models
+    from app.ledger import models as ledger_models
 
     engine = make_engine("sqlite://")
     Base.metadata.create_all(engine)
@@ -282,12 +283,14 @@ def test_sentinel_scan_persists_active_peak_and_deduplicates_by_trading_day(db):
 @pytest.fixture
 def guardrails_api(db):
     from app.guardrails.router import router
+    from app.ledger.router import router as ledger_router
 
     app = FastAPI()
     app.state.session_factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
     app.state.market_provider = StubMarket()
     app.state.market_provider.quote = quote_at(9.5)
     app.include_router(router)
+    app.include_router(ledger_router)
     with TestClient(app) as client:
         yield client
 
@@ -311,6 +314,37 @@ def test_settings_and_watchlist_api(guardrails_api):
     assert client.get("/api/watchlist", params={"track": "B", "stage": "READY"}).json() == [response.json()]
     assert client.delete("/api/watchlist/000001").status_code == 204
     assert client.patch("/api/watchlist/000001", json={"stage": "READY"}).status_code == 404
+
+
+@pytest.mark.parametrize("status", ["LOCKED", "ACTIVE"])
+def test_delete_watchlist_conflicts_with_live_plan(guardrails_api, status):
+    client = guardrails_api
+    fields = draft_fields()
+    assert client.post("/api/watchlist", json={
+        "symbol": fields["symbol"], "name": fields["name"], "track": fields["track"],
+    }).status_code == 200
+    draft = client.post("/api/plans/draft", json=fields).json()
+    locked = client.post(f"/api/plans/{draft['id']}/lock").json()
+    if status == "ACTIVE":
+        bought = client.post("/api/ledger/executions", json={
+            "symbol": fields["symbol"], "side": "BUY", "price": 10, "quantity": 100,
+            "executed_at": locked["locked_at"],
+        })
+        assert bought.json()["holding"]["plan_id"] == draft["id"]
+    assert client.delete("/api/watchlist/000001").status_code == 409
+    assert len(client.get("/api/watchlist").json()) == 1
+
+
+def test_delete_watchlist_conflicts_with_open_shares_until_position_is_flat(guardrails_api):
+    client = guardrails_api
+    trade = {"symbol": "000001", "quantity": 100, "price": 10}
+    assert client.post("/api/ledger/executions", json={**trade, "side": "BUY"}).is_success
+    assert client.post("/api/plans/000001/switch-track", json={
+        "to_track": "B", "reason": "Tactical thesis",
+    }).is_success
+    assert client.delete("/api/watchlist/000001").status_code == 409
+    assert client.post("/api/ledger/executions", json={**trade, "side": "SELL"}).is_success
+    assert client.delete("/api/watchlist/000001").status_code == 204
 
 
 def test_plan_signal_and_deviation_api(guardrails_api):

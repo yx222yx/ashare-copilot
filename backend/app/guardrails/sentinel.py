@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.guardrails.models import (
     LIVE_STATUSES, MARKET_TIMEZONE, AlertEvent, GuidanceState, Severity, TradePlan, utc_now,
 )
-from app.guardrails.schemas import Guidance, as_utc
+from app.guardrails.schemas import Guidance, PlanRead, as_utc
 from app.guardrails.service import GuardrailService, guardrail_write
 from app.providers.base import DailyBar, MarketDataProvider, StockQuote, UpstreamError
 from app.providers.cache_service import MarketCache
@@ -49,7 +49,7 @@ class SignalSentinel:
         self.cooldown = cooldown
 
     @staticmethod
-    def evaluate(quote: StockQuote, bars: Sequence[DailyBar], plan: TradePlan) -> Guidance:
+    def evaluate(quote: StockQuote, bars: Sequence[DailyBar], plan: TradePlan | PlanRead) -> Guidance:
         """Evaluate a live plan without mutating it or writing any alert."""
         if plan.status not in LIVE_STATUSES or quote.symbol != plan.symbol:
             raise ValueError("Guidance requires a live plan and a quote for its symbol")
@@ -75,7 +75,7 @@ class SignalSentinel:
         )
 
     @staticmethod
-    def _guidance_state(price: float, plan: TradePlan, peak: float | None) -> tuple[GuidanceState, str]:
+    def _guidance_state(price: float, plan: TradePlan | PlanRead, peak: float | None) -> tuple[GuidanceState, str]:
         if plan.status == "LOCKED":
             low, high = plan.entry_low, plan.entry_high
             if (low is not None or high is not None) and (low is None or low <= price) and (high is None or price <= high):

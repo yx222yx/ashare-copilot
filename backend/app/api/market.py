@@ -1,24 +1,15 @@
 from typing import Annotated, TypeVar
 
-from fastapi import APIRouter, Depends, Path, Query, Request, Response
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Query, Response
 
-from app.config import settings
-from app.db.base import get_db
+from app.api.dependencies import SYMBOL_PATTERN, Cache, StockSymbol
+from app.api.dependencies import get_market_cache as get_market_cache
+from app.context.router import router as context_router
 from app.providers.base import DailyBar, FinancialSummary, GlobalMarket, MarketOverview, NewsItem, StockQuote
-from app.providers.cache_service import CacheResult, MarketCache
+from app.providers.cache_service import CacheResult
 
-router = APIRouter(prefix="/api")
-SYMBOL_PATTERN = r"(?:[03468][0-9]{5}|92[0-9]{4})"
-StockSymbol = Annotated[str, Path(pattern=rf"^{SYMBOL_PATTERN}$")]
+market_router = APIRouter(prefix="/api")
 T = TypeVar("T")
-
-
-def get_market_cache(request: Request, db: Annotated[Session, Depends(get_db)]) -> MarketCache:
-    return MarketCache(db, request.app.state.market_provider, settings.intraday_poll_interval_seconds)
-
-
-Cache = Annotated[MarketCache, Depends(get_market_cache)]
 
 
 def respond(result: CacheResult[T], response: Response) -> T:
@@ -26,22 +17,22 @@ def respond(result: CacheResult[T], response: Response) -> T:
     return result.data
 
 
-@router.get("/health")
+@market_router.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@router.get("/market/overview")
+@market_router.get("/market/overview")
 def overview(cache: Cache, response: Response, refresh: bool = False) -> MarketOverview:
     return respond(cache.overview(refresh), response)
 
 
-@router.get("/market/global")
+@market_router.get("/market/global")
 def global_market(cache: Cache, response: Response, refresh: bool = False) -> GlobalMarket:
     return respond(cache.global_market(refresh), response)
 
 
-@router.get("/market/news")
+@market_router.get("/market/news")
 def news(
     cache: Cache, response: Response,
     symbol: Annotated[str, Query(pattern=rf"^(?:{SYMBOL_PATTERN})?$")] = "",
@@ -51,7 +42,7 @@ def news(
     return respond(cache.news(symbol or None, limit, refresh), response)
 
 
-@router.get("/stocks/{symbol}/bars")
+@market_router.get("/stocks/{symbol}/bars")
 def bars(
     symbol: StockSymbol, cache: Cache, response: Response,
     days: Annotated[int, Query(ge=1, le=1000)] = 120, refresh: bool = False,
@@ -59,11 +50,16 @@ def bars(
     return respond(cache.bars(symbol, days, refresh), response)
 
 
-@router.get("/stocks/{symbol}/quote")
+@market_router.get("/stocks/{symbol}/quote")
 def quote(symbol: StockSymbol, cache: Cache, response: Response, refresh: bool = False) -> StockQuote:
     return respond(cache.quote(symbol, refresh), response)
 
 
-@router.get("/stocks/{symbol}/financials")
+@market_router.get("/stocks/{symbol}/financials")
 def financials(symbol: StockSymbol, cache: Cache, response: Response, refresh: bool = False) -> list[FinancialSummary]:
     return respond(cache.financials(symbol, refresh), response)
+
+
+router = APIRouter()
+router.include_router(market_router)
+router.include_router(context_router)

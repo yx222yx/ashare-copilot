@@ -1,11 +1,11 @@
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from app.guardrails.models import MARKET_TIMEZONE, DeviationType, Track, utc_now
 from app.guardrails.schemas import DeviationRead, InputModel, NonBlank, PlanRead, PositivePrice, Symbol, UtcDatetime
-from app.ledger.models import ExecutionSource, Side
+from app.ledger.models import ExecutionSource, ExitReason, Side
 
 
 def execution_time(value: datetime) -> datetime:
@@ -31,7 +31,7 @@ class ExecutionFields(InputModel):
 class ExecutionInput(ExecutionFields):
     right_side_unlocked: bool = False
     early_breakeven_exit: bool = False
-    exit_reason: Literal["RELIEF", "STOP_LOSS", "CORE_EXIT", "OVERRIDE"] | None = None
+    exit_reason: ExitReason | None = None
 
 
 class ExecutionRead(ExecutionFields):
