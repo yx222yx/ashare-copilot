@@ -98,10 +98,10 @@ def market_api(tmp_path):
 def test_health_startup_and_cors(market_api):
     client, provider, engine = market_api
     assert client.get("/api/health").json() == {"status": "ok"}
-    assert set(inspect(engine).get_table_names()) == {
+    assert {
         "stock_daily_bars", "stock_financials", "market_snapshots",
         "global_market_snapshots", "news_events", "stock_quotes",
-    }
+    }.issubset(set(inspect(engine).get_table_names()))
     with engine.connect() as connection:
         assert connection.exec_driver_sql("PRAGMA journal_mode").scalar_one() == "wal"
         assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1

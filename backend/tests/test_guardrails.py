@@ -1,0 +1,365 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from threading import Barrier
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import update
+from sqlalchemy.engine import URL
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.db.base import Base, make_engine
+from app.providers.base import DailyBar, StockQuote, UpstreamError
+from app.providers.cache_service import MarketCache
+
+
+NOW = datetime(2026, 11, 30, 2, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def db():
+    from app.guardrails import models
+
+    engine = make_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    try:
+        with Session(engine, expire_on_commit=False) as session:
+            yield session
+    finally:
+        engine.dispose()
+
+
+def draft_fields(symbol="000001", track="A", **overrides):
+    return {
+        "symbol": symbol, "name": f"Stock {symbol}", "track": track,
+        "planned_position_ratio": 0.15, "first_tranche_ratio": 0.05,
+        "entry_low": 9, "entry_high": 10, "stop_loss_price": 8,
+        "core_exit_rule_text": "Exit after a 10% drawdown from the peak",
+        "relief_exit_price": 12, "relief_exit_ratio": 0.25,
+        "trailing_drawdown_pct": 10,
+        **overrides,
+    }
+
+
+@pytest.mark.parametrize(("track", "cap"), [("A", 0.75), ("B", 0.25)])
+def test_locked_and_active_plans_use_only_their_own_track_quota(db, track, cap):
+    from app.guardrails.schemas import DraftInput
+    from app.guardrails.service import GuardrailConflict, GuardrailService
+
+    service = GuardrailService(db)
+    existing = service.create_or_update_draft(DraftInput(**draft_fields(
+        track=track, planned_position_ratio=cap - 0.05,
+    )))
+    service.lock_plan(existing.id)
+    existing.status = "ACTIVE"  # A manual execution has been recorded by the ledger.
+    db.commit()
+
+    final = service.create_or_update_draft(DraftInput(**draft_fields(
+        "000002", track, planned_position_ratio=0.05,
+    )))
+    assert service.lock_plan(final.id).status == "LOCKED"
+
+    excess = service.create_or_update_draft(DraftInput(**draft_fields("000003", track)))
+    with pytest.raises(GuardrailConflict, match="quota"):
+        service.lock_plan(excess.id)
+    assert excess.status == "DRAFT"
+
+    other_track = "B" if track == "A" else "A"
+    independent = service.create_or_update_draft(DraftInput(**draft_fields("000004", other_track)))
+    assert service.lock_plan(independent.id).status == "LOCKED"
+
+
+def test_left_side_trial_rejects_oversized_first_tranche_and_accepts_one_third(db):
+    from app.guardrails.schemas import DraftInput
+    from app.guardrails.service import GuardrailService, GuardrailValidationError
+
+    service = GuardrailService(db)
+    fields = draft_fields(is_left_trial=True, first_tranche_ratio=0.06)
+    draft = service.create_or_update_draft(DraftInput(**fields))
+    with pytest.raises(GuardrailValidationError, match="1/3"):
+        service.lock_plan(draft.id)
+    assert draft.status == "DRAFT"
+    fields["first_tranche_ratio"] = 0.05
+    assert service.create_or_update_draft(DraftInput(id=draft.id, **fields)).status == "DRAFT"
+    assert service.lock_plan(draft.id).locked_at is not None
+
+
+def test_simultaneous_locks_cannot_both_spend_remaining_track_quota(tmp_path):
+    from app.guardrails.schemas import DraftInput
+    from app.guardrails.service import GuardrailConflict, GuardrailService
+
+    engine = make_engine(URL.create("sqlite", database=str(tmp_path / "guardrails.db")).render_as_string())
+    start = Barrier(2, timeout=5)
+
+    def lock(plan_id):
+        with Session(engine) as session:
+            start.wait()
+            try:
+                return GuardrailService(session).lock_plan(plan_id).status
+            except GuardrailConflict:
+                return "BLOCKED"
+
+    try:
+        Base.metadata.create_all(engine)
+        with Session(engine) as session:
+            service = GuardrailService(session)
+            ids = [
+                service.create_or_update_draft(DraftInput(**draft_fields(symbol, "B"))).id
+                for symbol in ("000001", "000002")
+            ]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert sorted(pool.map(lock, ids)) == ["BLOCKED", "LOCKED"]
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(("overrides", "error"), [
+    ({"stop_loss_price": None, "logic_stop_text": "  "}, "stop-loss"),
+    ({"core_exit_rule_text": "  "}, "core exit rule"),
+    ({"relief_exit_ratio": 0}, "Two-Stage Exit"),
+    ({"relief_exit_ratio": -0.1}, "Two-Stage Exit"),
+    ({"relief_exit_ratio": 0.3501}, "Two-Stage Exit"),
+    ({"relief_exit_ratio": 0.35}, None),
+    ({"relief_exit_ratio": None, "relief_exit_price": None}, None),
+    ({"stop_loss_price": None, "logic_stop_text": "Thesis no longer holds"}, None),
+])
+def test_plan_lock_validates_stop_and_two_stage_exit(db, overrides, error):
+    from app.guardrails.schemas import DraftInput
+    from app.guardrails.service import GuardrailService, GuardrailValidationError
+
+    service = GuardrailService(db)
+    draft = service.create_or_update_draft(DraftInput(**draft_fields(**overrides)))
+    if error is None:
+        assert service.lock_plan(draft.id).status == "LOCKED"
+    else:
+        with pytest.raises(GuardrailValidationError, match=error):
+            service.lock_plan(draft.id)
+        assert draft.status == "DRAFT"
+
+
+def test_mid_holding_track_switch_checks_quota_and_preserves_deviation(db):
+    from app.guardrails.models import PlanDeviation
+    from app.guardrails.schemas import DraftInput, WatchlistInput
+    from app.guardrails.service import GuardrailConflict, GuardrailService, GuardrailValidationError
+
+    service = GuardrailService(db)
+    item = WatchlistInput(symbol="000001", name="Stock", track="B", stage="HOLDING")
+    service.upsert_watchlist(item)
+    with pytest.raises(GuardrailConflict, match="switch"):
+        service.upsert_watchlist(item.model_copy(update={"track": "A"}))
+    held = service.create_or_update_draft(DraftInput(**draft_fields(track="B")))
+    second = service.create_or_update_draft(DraftInput(**draft_fields(
+        track="B", planned_position_ratio=0.1,
+    )))
+    service.lock_plan(held.id)
+    service.lock_plan(second.id)
+    held.status = "ACTIVE"
+    db.commit()
+
+    blocker = service.create_or_update_draft(DraftInput(**draft_fields(
+        "000002", planned_position_ratio=0.6,
+    )))
+    service.lock_plan(blocker.id)
+    with pytest.raises(GuardrailValidationError, match="reason"):
+        service.switch_track(item.symbol, "A", "  ")
+    with pytest.raises(GuardrailConflict, match="quota"):
+        service.switch_track(item.symbol, "A", "Fundamental trend confirmed")
+    assert service.list_watchlist(track="B", stage="HOLDING")[0].symbol == item.symbol
+    assert held.track == second.track == "B"
+    assert service.list_deviations() == []
+
+    service.close_plan(blocker.id)
+    deviation = service.switch_track(item.symbol, "A", " Fundamental trend confirmed ")
+    assert service.list_watchlist(track="A", stage="HOLDING")[0].symbol == item.symbol
+    assert (held.track, held.status, second.track, second.status) == ("A", "ACTIVE", "A", "LOCKED")
+    assert (deviation.deviation_type, deviation.plan_id, deviation.from_track, deviation.to_track) == (
+        "TRACK_SWITCH", held.id, "B", "A",
+    )
+
+    with pytest.raises(IntegrityError, match="immutable"):
+        db.execute(update(PlanDeviation).where(PlanDeviation.id == deviation.id).values(reason="edited"))
+    db.rollback()
+    with pytest.raises(IntegrityError, match="immutable"):
+        db.delete(deviation)
+        db.commit()
+    db.rollback()
+    assert service.list_deviations()[0].reason == "Fundamental trend confirmed"
+
+
+def quote_at(price, as_of=NOW, symbol="000001"):
+    return StockQuote(symbol=symbol, name="Stock", price=price, volume=200, source="test", as_of=as_of)
+
+
+def daily_bars(symbol, as_of):
+    return [
+        DailyBar(
+            symbol=symbol, trade_date=as_of.date() - timedelta(days=age),
+            open=20 - age, close=20 - age, high=20 - age, low=20 - age,
+            volume=100, source="test",
+        )
+        for age in range(21)
+    ]
+
+
+@pytest.mark.parametrize(("status", "price", "state"), [
+    ("LOCKED", 8, "WAIT_ENTRY"),
+    ("LOCKED", 9, "IN_ENTRY_ZONE"),
+    ("LOCKED", 10, "IN_ENTRY_ZONE"),
+    ("ACTIVE", 11.9, "HOLD_PLAN_INTACT"),
+    ("ACTIVE", 12, "TRIGGER_RELIEF_REDUCE"),
+    ("ACTIVE", 20, "TRIGGER_RELIEF_REDUCE"),
+    ("ACTIVE", 8, "TRIGGER_STOP_LOSS"),
+    ("ACTIVE", 10.8, "TRIGGER_TRAILING_STOP"),
+])
+def test_sentinel_guidance_is_pure_and_uses_completed_bars(status, price, state):
+    from app.guardrails.models import TradePlan
+    from app.guardrails.sentinel import SignalSentinel
+
+    plan = TradePlan(id=1, status=status, peak_price_seen=12, **draft_fields())
+    quote = quote_at(price)
+    bars = daily_bars(quote.symbol, quote.as_of)
+    result = SignalSentinel.evaluate(quote, bars, plan)
+    assert result.guidance_state == state
+    assert (result.ma5, result.ma10, result.ma20, result.vol_ratio_5) == (17, 14.5, 9.5, 2)
+    assert plan.peak_price_seen == 12
+
+
+class StubMarket:
+    def __init__(self):
+        self.quote = quote_at(15)
+        self.unavailable_symbols = set()
+
+    def get_quote(self, symbol):
+        if symbol in self.unavailable_symbols:
+            raise UpstreamError("unavailable")
+        return self.quote.model_copy(update={"symbol": symbol})
+
+    def get_bars(self, symbol, days):
+        return daily_bars(symbol, self.quote.as_of)[-days:]
+
+
+def test_sentinel_scan_persists_active_peak_and_deduplicates_by_trading_day(db):
+    from app.guardrails.schemas import DraftInput
+    from app.guardrails.sentinel import SignalSentinel
+    from app.guardrails.service import GuardrailService
+
+    service = GuardrailService(db)
+    plan = service.create_or_update_draft(DraftInput(**draft_fields()))
+    service.lock_plan(plan.id)
+    plan.status = "ACTIVE"
+    db.commit()
+    unavailable = service.create_or_update_draft(DraftInput(**draft_fields("000002")))
+    service.lock_plan(unavailable.id)
+
+    provider = StubMarket()
+    provider.unavailable_symbols.add(unavailable.symbol)
+    cache = MarketCache(db, provider, quote_ttl=0)
+    sentinel = SignalSentinel(cooldown=timedelta(minutes=5))
+    assert [item.signal_type for item in sentinel.scan_all(db, cache, now=NOW)] == ["TRIGGER_RELIEF_REDUCE"]
+    assert plan.peak_price_seen == 15
+    assert sentinel.scan_all(db, cache, now=NOW + timedelta(seconds=15)) == []
+
+    provider.quote = quote_at(13)
+    trailing, = sentinel.scan_all(db, cache, now=NOW + timedelta(seconds=30))
+    assert (trailing.signal_type, trailing.plan_id, trailing.trigger_price) == (
+        "TRIGGER_TRAILING_STOP", plan.id, 13,
+    )
+    assert plan.peak_price_seen == 15
+    assert sentinel.scan_all(db, cache, now=NOW + timedelta(seconds=45)) == []
+    assert len(sentinel.scan_all(db, cache, now=NOW + timedelta(minutes=6))) == 1
+
+    # Cross Shanghai midnight while still inside the cooldown window.
+    before_midnight = NOW.replace(hour=15, minute=59)
+    provider.quote = quote_at(13, before_midnight)
+    assert len(sentinel.scan_all(db, cache, now=before_midnight)) == 1
+    after_midnight = before_midnight + timedelta(minutes=2)
+    provider.quote = quote_at(13, after_midnight)
+    assert len(sentinel.scan_all(db, cache, now=after_midnight)) == 1
+
+
+@pytest.fixture
+def guardrails_api(db):
+    from app.guardrails.router import router
+
+    app = FastAPI()
+    app.state.session_factory = sessionmaker(bind=db.get_bind(), expire_on_commit=False)
+    app.state.market_provider = StubMarket()
+    app.state.market_provider.quote = quote_at(9.5)
+    app.include_router(router)
+    with TestClient(app) as client:
+        yield client
+
+
+def test_settings_and_watchlist_api(guardrails_api):
+    client = guardrails_api
+    settings = client.get("/api/settings").json()
+    assert (settings["id"], settings["total_capital"], settings["poll_interval_seconds"]) == (1, 500000, 120)
+    assert client.put("/api/settings", json={"track_a_max_ratio": 0.8}).status_code == 422
+    response = client.put("/api/settings", json={"track_a_max_ratio": 0.7, "poll_interval_seconds": 60})
+    assert response.status_code == 200
+    assert response.json()["track_a_max_ratio"] == 0.7
+    assert client.get("/api/settings").json()["poll_interval_seconds"] == 60
+
+    entry = {"symbol": "000001", "name": "Stock", "track": "B", "tags_json": ["trend"]}
+    assert client.post("/api/watchlist", json=entry).json()["stage"] == "OBSERVATION"
+    response = client.patch("/api/watchlist/000001", json={"stage": "READY"})
+    assert (response.status_code, response.json()["tags_json"]) == (200, ["trend"])
+    assert client.patch("/api/watchlist/000001", json={"track": "A"}).status_code == 409
+    assert client.get("/api/watchlist", params={"track": "A"}).json() == []
+    assert client.get("/api/watchlist", params={"track": "B", "stage": "READY"}).json() == [response.json()]
+    assert client.delete("/api/watchlist/000001").status_code == 204
+    assert client.patch("/api/watchlist/000001", json={"stage": "READY"}).status_code == 404
+
+
+def test_plan_signal_and_deviation_api(guardrails_api):
+    client = guardrails_api
+    fields = draft_fields(track="B", source="codex")
+    assert client.post("/api/plans/draft", json={**fields, "status": "LOCKED"}).status_code == 422
+    draft = client.post("/api/plans/draft", json=fields).json()
+    plan_id = draft["id"]
+    assert draft["status"] == "DRAFT"
+    assert client.get("/api/guardrails/guidance/000001").status_code == 404
+    locked = client.post(f"/api/plans/{plan_id}/lock")
+    assert locked.json()["status"] == "LOCKED"
+    assert client.put("/api/settings", json={"track_b_max_ratio": 0.1}).status_code == 409
+    assert client.post("/api/plans/draft", json={**fields, "id": plan_id}).status_code == 409
+    assert client.get("/api/plans", params={"status": "LOCKED"}).json() == [locked.json()]
+
+    guidance = client.get("/api/guardrails/guidance/000001")
+    assert guidance.json()["guidance_state"] == "IN_ENTRY_ZONE"
+    assert client.get("/api/alerts").json() == []
+    alert, = client.post("/api/alerts/scan").json()
+    assert (alert["signal_type"], alert["severity"], alert["is_read"]) == ("IN_ENTRY_ZONE", "INFO", False)
+    assert client.post("/api/alerts/scan").json() == []
+    assert client.get("/api/alerts", params={"is_read": False}).json() == [alert]
+    assert client.post(f"/api/alerts/{alert['id']}/read").json()["is_read"]
+    assert client.get("/api/alerts", params={"is_read": False}).json() == []
+
+    switch = client.post("/api/plans/000001/switch-track", json={"to_track": "A", "reason": "Research confirmed"})
+    assert switch.json()["deviation_type"] == "TRACK_SWITCH"
+    assert client.get("/api/deviations").json() == [switch.json()]
+    assert client.post(f"/api/plans/{plan_id}/close").json()["status"] == "CLOSED"
+    assert client.get("/api/guardrails/guidance/000001").status_code == 404
+
+
+def test_sentinel_scheduler_uses_saved_poll_interval(db):
+    from apscheduler.schedulers.background import BackgroundScheduler
+
+    from app.guardrails.schemas import SettingsUpdate
+    from app.guardrails.sentinel import configure_sentinel_scheduler
+    from app.guardrails.service import GuardrailService
+
+    service = GuardrailService(db)
+    service.update_settings(SettingsUpdate(poll_interval_seconds=60))
+    scheduler = BackgroundScheduler()
+    job = configure_sentinel_scheduler(scheduler, sessionmaker(bind=db.get_bind()), StubMarket())
+    assert job.trigger.interval == timedelta(seconds=60)
+    scheduler.start(paused=True)
+    try:
+        service.update_settings(SettingsUpdate(poll_interval_seconds=30))
+        job.func()
+        assert scheduler.get_job(job.id).trigger.interval == timedelta(seconds=30)
+    finally:
+        scheduler.shutdown()

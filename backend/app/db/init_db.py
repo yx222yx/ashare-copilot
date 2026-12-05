@@ -1,7 +1,9 @@
 from sqlalchemy.engine import Engine
 
+from app.backtest import models as backtest_models  # noqa: F401
 from app.db.base import Base, engine
-from app.providers import models  # Register the cache tables with Base.metadata.
+from app.guardrails import models as guardrails_models  # noqa: F401
+from app.providers import models  # noqa: F401  # Register tables with Base.metadata.
 
 
 def init_db(bind: Engine = engine) -> None:
