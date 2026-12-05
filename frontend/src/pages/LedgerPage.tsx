@@ -413,7 +413,7 @@ export function LedgerPage({ onOpenStock }: { onOpenStock: (symbol: string) => v
               </div>
               <div>
                 <label className="block mb-1 font-medium">成交股数 *</label>
-                <input required type="number" step="100" min="1" value={quantity} onChange={(e) => setQuantity(e.target.value)} className="v-input v-mono" />
+                <input required type="number" step="1" min="1" value={quantity} onChange={(e) => setQuantity(e.target.value)} className="v-input v-mono" />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-2">
