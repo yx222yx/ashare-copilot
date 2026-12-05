@@ -61,8 +61,9 @@ class GuardrailService:
 
     @staticmethod
     def _validate_settings_ratios(track_a: float, track_b: float) -> None:
-        if Decimal(str(track_a)) + Decimal(str(track_b)) > 1:
-            raise GuardrailValidationError("Track A and Track B maximum ratios must sum to at most 1.0")
+        for ratio in (track_a, track_b):
+            if Decimal(str(ratio)) < 0 or Decimal(str(ratio)) > 1:
+                raise GuardrailValidationError("Track A and Track B maximum ratios must each be between 0.0 and 1.0")
 
     def get_settings(self) -> PortfolioSettings:
         settings = self.db.get(PortfolioSettings, 1, populate_existing=True)

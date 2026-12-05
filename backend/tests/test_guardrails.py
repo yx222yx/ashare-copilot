@@ -299,7 +299,11 @@ def test_settings_and_watchlist_api(guardrails_api):
     client = guardrails_api
     settings = client.get("/api/settings").json()
     assert (settings["id"], settings["total_capital"], settings["poll_interval_seconds"]) == (1, 500000, 120)
-    assert client.put("/api/settings", json={"track_a_max_ratio": 0.8}).status_code == 422
+    assert client.put("/api/settings", json={"track_a_max_ratio": 1.01}).status_code == 422
+    assert client.put("/api/settings", json={"track_b_max_ratio": 1.01}).status_code == 422
+    independent_caps = client.put("/api/settings", json={"track_a_max_ratio": 1.0, "track_b_max_ratio": 0.5})
+    assert independent_caps.status_code == 200
+    assert (independent_caps.json()["track_a_max_ratio"], independent_caps.json()["track_b_max_ratio"]) == (1.0, 0.5)
     response = client.put("/api/settings", json={"track_a_max_ratio": 0.7, "poll_interval_seconds": 60})
     assert response.status_code == 200
     assert response.json()["track_a_max_ratio"] == 0.7

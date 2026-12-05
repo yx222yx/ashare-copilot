@@ -41,8 +41,8 @@ export function PortfolioCapitalBar({
 
   const openEditor = () => {
     setCapitalInput(String(settings?.total_capital ?? summary.total_capital));
-    setTrackAInput(String(Math.round((settings?.track_a_max_ratio ?? 0.75) * 100)));
-    setTrackBInput(String(Math.round((settings?.track_b_max_ratio ?? 0.25) * 100)));
+    setTrackAInput(String(Number(((settings?.track_a_max_ratio ?? 0.75) * 100).toFixed(2))));
+    setTrackBInput(String(Number(((settings?.track_b_max_ratio ?? 0.25) * 100).toFixed(2))));
     setSaveError(null);
     setEditOpen(true);
   };
