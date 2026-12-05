@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ashare-copilot-backend"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi", "uvicorn[standard]", "sqlalchemy>=2.0,<2.1", "pydantic>=2",
+    "pydantic-settings", "httpx", "apscheduler", "openai", "mcp",
+    "openpyxl", "python-multipart", "tzdata; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+akshare = ["akshare>=1.20.74", "pandas"]
+test = ["pytest"]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

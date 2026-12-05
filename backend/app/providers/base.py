@@ -1,0 +1,122 @@
+from abc import ABC, abstractmethod
+from datetime import date, datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+
+class MarketData(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+
+class DailyBar(MarketData):
+    symbol: str
+    trade_date: date
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: int  # Shares.
+    amount: float | None = None  # CNY.
+    source: str
+
+
+class StockQuote(MarketData):
+    symbol: str
+    name: str
+    price: float
+    previous_close: float | None = None
+    change_pct: float | None = None
+    volume: int | None = None  # Shares.
+    as_of: datetime
+    source: str
+
+
+class FinancialSummary(MarketData):
+    symbol: str
+    report_date: date
+    revenue: float | None = None  # CNY.
+    net_profit: float | None = None  # CNY, attributable to the parent.
+    eps: float | None = None
+    roe_pct: float | None = None
+    source: str
+
+
+class MarketInstrument(MarketData):
+    symbol: str
+    name: str
+    category: Literal["index", "fx", "commodity"]
+    price: float
+    change_pct: float | None = None
+    as_of: datetime | None = None
+    source: str
+
+
+class MarketBreadth(MarketData):
+    advancing: int
+    declining: int
+    unchanged: int
+    turnover: float | None = None  # Shanghai and Shenzhen A-share turnover in CNY.
+    limit_up: int | None = None
+    limit_down: int | None = None
+
+
+class SectorFlow(MarketData):
+    name: str
+    kind: Literal["industry", "concept"]
+    net_inflow: float  # CNY.
+    measure: Literal["main_fund", "total"] = "main_fund"
+    change_pct: float | None = None
+
+
+class MarketOverview(MarketData):
+    as_of: datetime
+    indices: list[MarketInstrument]
+    breadth: MarketBreadth
+    sector_flows: list[SectorFlow]
+    source: str
+
+
+class GlobalMarket(MarketData):
+    as_of: datetime
+    instruments: list[MarketInstrument]
+
+
+class NewsItem(MarketData):
+    title: str
+    summary: str = ""
+    published_at: datetime
+    url: str | None = None
+    symbol: str | None = None
+    source: str
+    publisher: str | None = None
+
+
+class UpstreamError(RuntimeError):
+    """Market data could not be fetched or normalized."""
+
+
+class MarketDataProvider(ABC):
+    @abstractmethod
+    def get_bars(self, symbol: str, days: int) -> list[DailyBar]:
+        """Return up to days unadjusted daily bars in chronological order."""
+
+    @abstractmethod
+    def get_quote(self, symbol: str) -> StockQuote:
+        pass
+
+    @abstractmethod
+    def get_financials(self, symbol: str) -> list[FinancialSummary]:
+        pass
+
+    @abstractmethod
+    def get_overview(self) -> MarketOverview:
+        pass
+
+    @abstractmethod
+    def get_global(self) -> GlobalMarket:
+        pass
+
+    @abstractmethod
+    def get_news(self, symbol: str | None, limit: int) -> list[NewsItem]:
+        pass
