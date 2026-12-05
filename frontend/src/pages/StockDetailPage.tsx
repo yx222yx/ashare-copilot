@@ -38,7 +38,8 @@ const FALLBACK_SPEC: StrategyRuleSpec = {
   core_exit: { type: "trailing_drawdown_pct", pct: 10 },
 };
 
-export function StockDetailPage({ symbol, theme, initialStrategyId }: StockDetailPageProps) {
+export function StockDetailPage({ symbol, theme, initialStrategyId, onSwitchSymbol }: StockDetailPageProps) {
+  const [emptyInput, setEmptyInput] = useState("");
   const [quote, setQuote] = useState<StockQuote | null>(null);
   const [bars, setBars] = useState<DailyBar[]>([]);
   const [financials, setFinancials] = useState<FinancialSummary[]>([]);
@@ -142,6 +143,10 @@ export function StockDetailPage({ symbol, theme, initialStrategyId }: StockDetai
 
   const loadAll = useCallback(
     async (refreshMarket = false) => {
+      if (!symbol) {
+        setLoading(false);
+        return;
+      }
       if (refreshMarket) setRefreshingMarket(true);
       else setLoading(true);
       setError(null);
@@ -324,6 +329,39 @@ export function StockDetailPage({ symbol, theme, initialStrategyId }: StockDetai
       setSavingPlan(false);
     }
   };
+
+  if (!symbol) {
+    return (
+      <div className="v-folio p-6 flex flex-col gap-3 max-w-xl">
+        <div className="v-kicker">Stock Plan & Backtest</div>
+        <h1 className="m-0 text-xl font-bold">尚未选定标的</h1>
+        <p className="m-0 text-sm" style={{ color: "var(--v-ink-2)" }}>
+          当前账本无持仓且标的池为空。请输入 6 位 A 股代码打开个股详情与计划页，或从「大盘板块」/「标的池」点击任意标的进入。
+        </p>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const cleaned = emptyInput.trim();
+            if (/^(?:[03468][0-9]{5}|92[0-9]{4})$/.test(cleaned)) {
+              onSwitchSymbol(cleaned);
+            }
+          }}
+          className="flex items-center gap-2 mt-1"
+        >
+          <input
+            value={emptyInput}
+            onChange={(e) => setEmptyInput(e.target.value)}
+            placeholder="输入6位A股代码"
+            className="v-input v-mono"
+            style={{ maxWidth: "180px" }}
+          />
+          <button type="submit" className="v-btn v-btn--primary">
+            打开个股
+          </button>
+        </form>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-5">

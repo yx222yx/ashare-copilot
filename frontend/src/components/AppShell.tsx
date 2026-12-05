@@ -47,13 +47,14 @@ export function AppShell({
   onThemeChange,
   children,
 }: AppShellProps) {
-  const [symbolQuery, setSymbolQuery] = useState(selectedSymbol);
+  const [symbolQuery, setSymbolQuery] = useState("");
 
   const handleSearch = (e: FormEvent) => {
     e.preventDefault();
     const cleaned = symbolQuery.trim();
     if (/^(?:[03468][0-9]{5}|92[0-9]{4})$/.test(cleaned)) {
       onNavigate("stock", cleaned);
+      setSymbolQuery("");
     }
   };
 
@@ -123,10 +124,10 @@ export function AppShell({
                   type="text"
                   value={symbolQuery}
                   onChange={(e) => setSymbolQuery(e.target.value)}
-                  placeholder="6位代码 e.g. 600519"
+                  placeholder={selectedSymbol ? `6位代码（当前 ${selectedSymbol}）` : "输入6位A股代码"}
                   aria-label="输入6位A股代码直达个股"
                   className="v-input v-mono"
-                  style={{ width: "148px", padding: "6px 10px 6px 28px", fontSize: "12.5px" }}
+                  style={{ width: "172px", padding: "6px 10px 6px 28px", fontSize: "12.5px" }}
                 />
                 <Search
                   size={13}

@@ -259,7 +259,7 @@ export function WatchlistPage({ onOpenStock }: { onOpenStock: (symbol: string) =
                 required
                 value={symbol}
                 onChange={(e) => setSymbol(e.target.value)}
-                placeholder="如 600519"
+                placeholder="6位A股代码"
                 className="v-input v-mono"
                 autoFocus
               />

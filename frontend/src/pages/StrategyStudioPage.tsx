@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, Copy, Plus, RefreshCw, Save, Trash2 } from "lucide-react";
 import { api } from "../lib/api";
 import { fmtDateTime, fmtRatioPct } from "../lib/format";
@@ -71,6 +71,12 @@ export function StrategyStudioPage({ defaultSymbol, onApplyToStock }: StrategySt
   const [coreExitVal, setCoreExitVal] = useState(10);
 
   const [applySymbol, setApplySymbol] = useState(defaultSymbol);
+  const applyTouchedRef = useRef(false);
+  useEffect(() => {
+    if (!applyTouchedRef.current && defaultSymbol) {
+      setApplySymbol(defaultSymbol);
+    }
+  }, [defaultSymbol]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -412,8 +418,11 @@ export function StrategyStudioPage({ defaultSymbol, onApplyToStock }: StrategySt
                 <div className="flex items-center gap-1">
                   <input
                     value={applySymbol}
-                    onChange={(e) => setApplySymbol(e.target.value)}
-                    placeholder="600519"
+                    onChange={(e) => {
+                      applyTouchedRef.current = true;
+                      setApplySymbol(e.target.value);
+                    }}
+                    placeholder="6位代码"
                     aria-label="套用到目标A股代码"
                     className="v-input v-mono text-xs"
                     style={{ width: "92px", padding: "5px 8px" }}

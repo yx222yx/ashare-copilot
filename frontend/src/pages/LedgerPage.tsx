@@ -657,7 +657,7 @@ export function LedgerPage({
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block mb-1 font-medium">A 股代码 *</label>
-                <input required value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="600519" className="v-input v-mono" />
+                <input required value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="6位代码" className="v-input v-mono" />
               </div>
               <div>
                 <label className="block mb-1 font-medium">股票名称</label>
