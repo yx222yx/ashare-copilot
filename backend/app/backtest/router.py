@@ -6,11 +6,12 @@ from sqlalchemy.orm import Session
 from app.db.base import get_db
 
 from .schemas import (
-    BacktestBatchDeleteRequest, BacktestBatchDeleteResponse, BacktestRequest, BacktestResultResponse, StockSymbol,
+    BacktestBatchDeleteRequest, BacktestBatchDeleteResponse, BacktestPruneRequest, BacktestPruneResponse,
+    BacktestRequest, BacktestResultResponse, BacktestUpdateRequest, StockSymbol,
 )
 from .service import (
     BacktestRunNotFound, BacktestSymbolMismatch, InvalidBacktestPlan, NoBarsInWindow,
-    batch_delete_backtests, delete_backtest, get_backtest, list_backtests, run_backtest,
+    batch_delete_backtests, delete_backtest, get_backtest, list_backtests, prune_backtests, run_backtest, update_backtest,
 )
 
 
@@ -40,6 +41,19 @@ def get_run(run_id: int, db: Database) -> BacktestResultResponse:
     if result is None:
         raise HTTPException(status_code=404, detail="Backtest run not found")
     return result
+
+
+@router.patch("/{run_id}")
+def update_run(run_id: int, payload: BacktestUpdateRequest, db: Database) -> BacktestResultResponse:
+    try:
+        return update_backtest(db, run_id, payload)
+    except BacktestRunNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+@router.post("/prune")
+def prune_runs(payload: BacktestPruneRequest, db: Database) -> BacktestPruneResponse:
+    return prune_backtests(db, payload)
 
 
 @router.delete("/{run_id}", status_code=204)

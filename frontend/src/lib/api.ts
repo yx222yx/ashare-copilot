@@ -2,6 +2,7 @@ import type {
   AlertRead,
   AnalysisRead,
   BacktestBatchDeleteResponse,
+  BacktestPruneResponse,
   BacktestRequest,
   BacktestResultResponse,
   BriefRead,
@@ -25,6 +26,7 @@ import type {
   MarketOverview,
   NewsItem,
   PlanRead,
+  PriceAdjustment,
   QuickAssistResponse,
   RemedyPlanResponse,
   ReviewCreate,
@@ -118,10 +120,10 @@ export const api = {
   getMarketNews: (symbol = "", limit = 30, refresh = false) =>
     request<NewsItem[]>(`/api/market/news?symbol=${encodeURIComponent(symbol)}&limit=${limit}&refresh=${refresh}`),
 
-  getBars: (symbol: string, days = 180, refresh = false) =>
-    request<DailyBar[]>(`/api/stocks/${symbol}/bars?days=${days}&refresh=${refresh}`),
-  getBarsWithMeta: (symbol: string, days = 180, refresh = false) =>
-    requestWithMeta<DailyBar[]>(`/api/stocks/${symbol}/bars?days=${days}&refresh=${refresh}`),
+  getBars: (symbol: string, days = 180, refresh = false, adj: PriceAdjustment = "raw") =>
+    request<DailyBar[]>(`/api/stocks/${symbol}/bars?days=${days}&refresh=${refresh}&adj=${adj}`),
+  getBarsWithMeta: (symbol: string, days = 180, refresh = false, adj: PriceAdjustment = "raw") =>
+    requestWithMeta<DailyBar[]>(`/api/stocks/${symbol}/bars?days=${days}&refresh=${refresh}&adj=${adj}`),
   getQuote: (symbol: string, refresh = false) =>
     request<StockQuote>(`/api/stocks/${symbol}/quote?refresh=${refresh}`),
   getQuoteWithMeta: (symbol: string, refresh = false) =>
@@ -195,6 +197,16 @@ export const api = {
     request<BacktestBatchDeleteResponse>("/api/backtests/batch-delete", {
       method: "POST",
       body: JSON.stringify({ symbol, ids }),
+    }),
+  updateBacktest: (runId: number, body: { is_pinned?: boolean; note?: string }) =>
+    request<BacktestResultResponse>(`/api/backtests/${runId}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  pruneBacktests: (symbol: string, keepLatest: number, dryRun = true) =>
+    request<BacktestPruneResponse>("/api/backtests/prune", {
+      method: "POST",
+      body: JSON.stringify({ symbol, keep_latest: keepLatest, dry_run: dryRun }),
     }),
 
   getCatalystOverview: (refresh = false) =>

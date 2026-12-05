@@ -59,7 +59,7 @@ export function AppShell({
   };
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="min-h-screen flex flex-col overflow-x-clip">
       <header
         className="sticky top-0 z-30 backdrop-blur-md"
         style={{
@@ -126,8 +126,8 @@ export function AppShell({
                   onChange={(e) => setSymbolQuery(e.target.value)}
                   placeholder={selectedSymbol ? `6位代码（当前 ${selectedSymbol}）` : "输入6位A股代码"}
                   aria-label="输入6位A股代码直达个股"
-                  className="v-input v-mono"
-                  style={{ width: "172px", padding: "6px 10px 6px 28px", fontSize: "12.5px" }}
+                  className="v-input v-mono w-[138px] sm:w-[172px]"
+                  style={{ padding: "6px 10px 6px 28px", fontSize: "12.5px" }}
                 />
                 <Search
                   size={13}

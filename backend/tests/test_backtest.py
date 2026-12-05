@@ -402,3 +402,89 @@ def test_batch_delete_rolls_back_when_any_run_is_missing_or_for_another_symbol(b
 def test_batch_delete_rejects_invalid_id_lists(backtest_api, ids):
     response = backtest_api.post("/api/backtests/batch-delete", json={"symbol": "000001", "ids": ids})
     assert response.status_code == 422
+
+
+def test_patch_backtest_updates_pin_and_note_and_lists_pinned_runs_first(backtest_api):
+    client = backtest_api
+    first_id, second_id, newest_id = (save_run(client) for _ in range(3))
+    first_route = f"/api/backtests/{first_id}"
+    saved = client.get(first_route).json()
+    assert (saved["is_pinned"], saved["note"]) == (False, "")
+
+    expected = {**saved, "is_pinned": True, "note": "Keep for comparison"}
+    updated = client.patch(first_route, json={"is_pinned": True, "note": expected["note"]})
+    assert updated.status_code == 200, updated.text
+    assert updated.json() == expected
+    assert client.get(first_route).json() == expected
+    assert client.patch(f"/api/backtests/{second_id}", json={"is_pinned": True}).status_code == 200
+    assert [run["id"] for run in client.get("/api/backtests/").json()] == [second_id, first_id, newest_id]
+
+    assert client.patch(first_route, json={"note": ""}).json() == {**expected, "note": ""}
+    assert client.patch(first_route, json={"is_pinned": False}).json() == saved
+    assert client.patch(first_route, json={"is_pinned": None, "note": None}).json() == saved
+    assert client.patch(first_route, json={"note": "x" * 201}).status_code == 422
+    assert client.patch(first_route, json={"strategy_name": "Invalid update"}).status_code == 422
+    assert client.patch("/api/backtests/9999", json={"note": "Missing run"}).status_code == 404
+
+
+def test_prune_previews_then_deletes_only_older_unpinned_runs(backtest_api):
+    client = backtest_api
+    first_id, second_id, pinned_id, kept_id = (save_run(client) for _ in range(4))
+    other_id = save_run(client, "600001")
+    assert client.patch(f"/api/backtests/{pinned_id}", json={"is_pinned": True}).status_code == 200
+    with client.app.state.session_factory.begin() as session:
+        # Equal timestamps exercise the ID tie-breaker for both retention and candidate order.
+        session.connection().exec_driver_sql("UPDATE backtest_runs SET created_at = '2026-01-01 00:00:00'")
+
+    payload = {"symbol": "000001", "keep_latest": 1}
+    expected = {
+        "candidate_count": 2, "deleted_count": 0, "skipped_pinned_count": 1,
+        "candidate_ids": [second_id, first_id],
+    }
+    preview = client.post("/api/backtests/prune", json=payload)
+    assert preview.status_code == 200, preview.text
+    assert preview.json() == expected
+    assert {run["id"] for run in client.get("/api/backtests/").json()} == {
+        first_id, second_id, pinned_id, kept_id, other_id,
+    }
+
+    prune = client.post("/api/backtests/prune", json={**payload, "dry_run": False})
+    assert prune.status_code == 200, prune.text
+    assert prune.json() == {**expected, "deleted_count": 2}
+    assert {run["id"] for run in client.get("/api/backtests/").json()} == {pinned_id, kept_id, other_id}
+
+    retry = client.post("/api/backtests/prune", json={**payload, "dry_run": False})
+    assert retry.json() == {
+        "candidate_count": 0, "deleted_count": 0, "skipped_pinned_count": 1, "candidate_ids": [],
+    }
+    prune_all = client.post("/api/backtests/prune", json={**payload, "keep_latest": 0, "dry_run": False})
+    assert prune_all.json() == {
+        "candidate_count": 1, "deleted_count": 1, "skipped_pinned_count": 1, "candidate_ids": [kept_id],
+    }
+    assert {run["id"] for run in client.get("/api/backtests/").json()} == {pinned_id, other_id}
+
+
+@pytest.mark.parametrize("fields", [{"keep_latest": -1}, {"keep_latest": 101}, {"unknown": True}])
+def test_prune_validates_request(backtest_api, fields):
+    response = backtest_api.post("/api/backtests/prune", json={"symbol": "000001", **fields})
+    assert response.status_code == 422
+
+
+def test_init_db_migrates_legacy_backtest_runs_and_preserves_metadata_on_retry(backtest_api):
+    from app.db.init_db import init_db
+
+    client = backtest_api
+    run_id = save_run(client)
+    route = f"/api/backtests/{run_id}"
+    saved = client.get(route).json()
+    engine = client.app.state.session_factory.kw["bind"]
+    with engine.begin() as connection:
+        connection.exec_driver_sql("ALTER TABLE backtest_runs DROP COLUMN is_pinned")
+        connection.exec_driver_sql("ALTER TABLE backtest_runs DROP COLUMN note")
+
+    init_db(engine)
+    assert client.get(route).json() == {**saved, "is_pinned": False, "note": ""}
+    expected = {**saved, "is_pinned": True, "note": "Migrated run"}
+    assert client.patch(route, json={"is_pinned": True, "note": "Migrated run"}).json() == expected
+    init_db(engine)
+    assert client.get(route).json() == expected

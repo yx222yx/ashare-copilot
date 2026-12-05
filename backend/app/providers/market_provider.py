@@ -16,8 +16,8 @@ import httpx
 
 from app.providers.base import (
     DailyBar, FinancialSummary, GlobalMarket, MarketBreadth, MarketDataProvider,
-    MarketInstrument, MarketOverview, NewsItem, SectorConstituent, SectorDetail, SectorFlow, SectorKind, SectorOrder,
-    StockQuote, UpstreamError,
+    MarketInstrument, MarketOverview, NewsItem, PriceAdjustment, SectorConstituent, SectorDetail, SectorFlow, SectorKind,
+    SectorOrder, StockQuote, UpstreamError,
 )
 
 CHINA = ZoneInfo("Asia/Shanghai")
@@ -149,26 +149,32 @@ class PublicHttpMarketDataProvider(MarketDataProvider):
         return _assignments(response.content.decode("gb18030"), "v_", "~")
 
     @_normalize_errors
-    def get_bars(self, symbol: str, days: int) -> list[DailyBar]:
+    def get_bars(self, symbol: str, days: int, adj: PriceAdjustment = "raw") -> list[DailyBar]:
         code = _exchange(symbol) + symbol
-        return self._fetch_tencent_kline(code, symbol, days, _tencent_stock_volume_multiplier(symbol))
+        return self._fetch_tencent_kline(code, symbol, days, _tencent_stock_volume_multiplier(symbol), adj=adj)
 
     @_normalize_errors
     def get_index_bars(self, index_code: str, days: int) -> list[DailyBar]:
         return self._fetch_tencent_kline(index_code, index_code, days)
 
-    def _fetch_tencent_kline(self, code: str, symbol: str, days: int, volume_multiplier: int = 1) -> list[DailyBar]:
+    def _fetch_tencent_kline(
+        self, code: str, symbol: str, days: int, volume_multiplier: int = 1, adj: PriceAdjustment = "raw",
+    ) -> list[DailyBar]:
         rows = {}
         end = ""
+        adjustment = "qfq" if adj == "qfq" else ""
         while len(rows) < days:
             count = min(640, days - len(rows))
             response = self._request(
                 "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get",
-                {"param": f"{code},day,,{end},{count},"},
+                {"param": f"{code},day,,{end},{count},{adjustment}"},
             ).json()
             if response["code"] != 0:
                 raise UpstreamError("Tencent daily bars request failed")
-            page = response["data"][code].get("day", [])
+            entry = response["data"][code]
+            page = entry.get("day", [])
+            if adj == "qfq":
+                page = entry.get("qfqday") or page
             if not page:
                 break
             earliest = min(datetime.fromisoformat(row[0]).date() for row in page)
@@ -507,10 +513,12 @@ class AkshareMarketDataProvider(PublicHttpMarketDataProvider):
             logger.info("AKShare %s unavailable (%s); using public HTTP", operation, type(error).__name__)
         return fallback()
 
-    def get_bars(self, symbol: str, days: int) -> list[DailyBar]:
+    def get_bars(self, symbol: str, days: int, adj: PriceAdjustment = "raw") -> list[DailyBar]:
         def primary():
             since = (datetime.now(CHINA).date() - timedelta(days=days * 3 + 30)).strftime("%Y%m%d")
-            frame = self.akshare.stock_zh_a_hist_em(symbol=symbol, start_date=since, adjust="")
+            frame = self.akshare.stock_zh_a_hist_em(
+                symbol=symbol, start_date=since, adjust="qfq" if adj == "qfq" else "",
+            )
             bars = [
                 DailyBar(
                     symbol=symbol, trade_date=row["日期"], open=row["开盘"], close=row["收盘"],
@@ -524,7 +532,7 @@ class AkshareMarketDataProvider(PublicHttpMarketDataProvider):
             return sorted(bars, key=lambda item: item.trade_date)[-days:]
 
         http = super().get_bars
-        return self._prefer("bars", primary, lambda: http(symbol, days))
+        return self._prefer("bars", primary, lambda: http(symbol, days, adj=adj))
 
     def get_quote(self, symbol: str) -> StockQuote:
         def primary():

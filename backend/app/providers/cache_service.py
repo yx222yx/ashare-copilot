@@ -13,7 +13,8 @@ from sqlalchemy.orm import Session
 from app.providers import models
 from app.providers.base import (
     DailyBar, FinancialSummary, GlobalMarket, MarketDataProvider,
-    MarketOverview, NewsItem, SectorDetail, SectorFlow, SectorKind, SectorOrder, StockQuote, UpstreamError,
+    MarketOverview, NewsItem, PriceAdjustment, SectorDetail, SectorFlow, SectorKind, SectorOrder, StockQuote,
+    UpstreamError,
 )
 
 
@@ -75,10 +76,18 @@ class MarketCache:
         self.session.commit()
         return CacheResult(data, "MISS")
 
-    def bars(self, symbol: str, days: int, refresh: bool) -> CacheResult[list[DailyBar]]:
+    def bars(
+        self, symbol: str, days: int, refresh: bool = False, adj: PriceAdjustment = "raw",
+    ) -> CacheResult[list[DailyBar]]:
+        cache_symbol = f"{symbol}:qfq" if adj == "qfq" else symbol
+
+        def fetch(count: int) -> list[DailyBar]:
+            if adj == "qfq":
+                return self.provider.get_bars(symbol, count, adj=adj)
+            return self.provider.get_bars(symbol, count)
+
         result = self._get(
-            models.StockDailyBar, symbol, list[DailyBar],
-            lambda count: self.provider.get_bars(symbol, count),
+            models.StockDailyBar, cache_symbol, list[DailyBar], fetch,
             timedelta(hours=4), refresh, coverage=days,
         )
         return CacheResult(result.data[-days:], result.status)

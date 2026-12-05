@@ -1,11 +1,12 @@
 import { fmtCompactMoney, fmtDateTime, fmtMoney } from "../lib/format";
-import type { DailyBar, StockQuote } from "../types/api";
+import type { DailyBar, PriceAdjustment, StockQuote } from "../types/api";
 
 interface StockQuoteStripProps {
   quote: StockQuote | null;
   latestBar: DailyBar | null;
   quoteCacheStatus: string | null;
   barsCacheStatus: string | null;
+  adj?: PriceAdjustment;
 }
 
 function fmtVolShares(volume: number | null | undefined): string {
@@ -34,6 +35,7 @@ export function StockQuoteStrip({
   latestBar,
   quoteCacheStatus,
   barsCacheStatus,
+  adj = "raw",
 }: StockQuoteStripProps) {
   const prevClose = quote?.previous_close ?? null;
   const open = quote?.open ?? latestBar?.open ?? null;
@@ -106,7 +108,7 @@ export function StockQuoteStrip({
         }}
       >
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span>口径：未复权日线 (raw)</span>
+          <span>口径：{adj === "qfq" ? "前复权日线 (qfq)" : "未复权日线 (raw)"}</span>
           {quote?.as_of && <span>行情时间：{fmtDateTime(quote.as_of)}</span>}
           {quote?.source && <span>来源：{quote.source}</span>}
         </div>

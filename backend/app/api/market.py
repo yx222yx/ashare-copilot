@@ -6,8 +6,8 @@ from app.api.dependencies import SYMBOL_PATTERN, Cache, StockSymbol
 from app.api.dependencies import get_market_cache as get_market_cache
 from app.context.router import router as context_router
 from app.providers.base import (
-    DailyBar, FinancialSummary, GlobalMarket, MarketOverview, NewsItem, SectorDetail, SectorFlow, SectorKind, SectorOrder,
-    StockQuote,
+    DailyBar, FinancialSummary, GlobalMarket, MarketOverview, NewsItem, PriceAdjustment, SectorDetail, SectorFlow,
+    SectorKind, SectorOrder, StockQuote,
 )
 from app.providers.cache_service import CacheResult
 
@@ -74,9 +74,9 @@ def news(
 @market_router.get("/stocks/{symbol}/bars")
 def bars(
     symbol: StockSymbol, cache: Cache, response: Response,
-    days: Annotated[int, Query(ge=1, le=1000)] = 120, refresh: bool = False,
+    days: Annotated[int, Query(ge=1, le=1000)] = 120, refresh: bool = False, adj: PriceAdjustment = "raw",
 ) -> list[DailyBar]:
-    return respond(cache.bars(symbol, days, refresh), response)
+    return respond(cache.bars(symbol, days, refresh, adj=adj), response)
 
 
 @market_router.get("/stocks/{symbol}/quote")

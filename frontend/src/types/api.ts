@@ -218,6 +218,8 @@ export interface StockQuote {
   source: string;
 }
 
+export type PriceAdjustment = "raw" | "qfq";
+
 export interface MarketCacheMeta<T> {
   data: T;
   cacheStatus: string | null;
@@ -225,6 +227,13 @@ export interface MarketCacheMeta<T> {
 
 export interface BacktestBatchDeleteResponse {
   deleted_count: number;
+}
+
+export interface BacktestPruneResponse {
+  candidate_count: number;
+  deleted_count: number;
+  skipped_pinned_count: number;
+  candidate_ids: number[];
 }
 
 export interface RemedyPlanResponse {
@@ -361,6 +370,8 @@ export interface BacktestResultResponse {
   metrics: BacktestMetrics;
   equity_curve: EquityPoint[];
   trades: BacktestTrade[];
+  is_pinned?: boolean;
+  note?: string;
   created_at: string;
 }
 

@@ -1,8 +1,19 @@
 import { useMemo, useState, type FormEvent } from "react";
-import { ArrowUpRight, Eye, Play, RotateCcw, Trash2 } from "lucide-react";
+import {
+  ArrowUpRight,
+  Eraser,
+  Eye,
+  Pin,
+  PinOff,
+  Play,
+  RotateCcw,
+  StickyNote,
+  Trash2,
+} from "lucide-react";
 import { api } from "../lib/api";
 import { fmtDateTime, fmtMoney, fmtPct } from "../lib/format";
 import type {
+  BacktestPruneResponse,
   BacktestResultResponse,
   EntryCondition,
   PlanRead,
@@ -57,6 +68,16 @@ function describeEntryCondition(c: EntryCondition): string {
   }
 }
 
+function sortRunsPinnedFirst(runs: BacktestResultResponse[]): BacktestResultResponse[] {
+  return [...runs].sort((a, b) => {
+    const pinDiff = Number(Boolean(b.is_pinned)) - Number(Boolean(a.is_pinned));
+    if (pinDiff !== 0) return pinDiff;
+    const timeDiff = b.created_at.localeCompare(a.created_at);
+    if (timeDiff !== 0) return timeDiff;
+    return b.id - a.id;
+  });
+}
+
 export function BacktestPanel({
   symbol,
   strategies,
@@ -87,11 +108,16 @@ export function BacktestPanel({
   const [btTrailingPct, setBtTrailingPct] = useState(10);
   const [btRunning, setBtRunning] = useState(false);
 
-  // History selection & delete modals
+  // History selection, note, prune & delete modals
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [confirmDeleteRun, setConfirmDeleteRun] = useState<BacktestResultResponse | null>(null);
   const [confirmBatchOpen, setConfirmBatchOpen] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const [noteRun, setNoteRun] = useState<BacktestResultResponse | null>(null);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [pruneOpen, setPruneOpen] = useState(false);
+  const [pruneKeepLatest, setPruneKeepLatest] = useState(5);
+  const [prunePreview, setPrunePreview] = useState<BacktestPruneResponse | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const isMaCoreExit = selectedStrategy?.rule_spec.core_exit?.type === "close_lt_ma";
   const effectiveEntryRules = selectedStrategy?.rule_spec.entry_rules ?? FALLBACK_SPEC.entry_rules;
@@ -148,7 +174,7 @@ export function BacktestPanel({
         rule_spec: spec,
       });
       onSelectActiveBacktest(res);
-      onRunsChanged([res, ...backtestRuns]);
+      onRunsChanged(sortRunsPinnedFirst([res, ...backtestRuns]));
     } catch (err) {
       onError(err instanceof Error ? err.message : "回测执行失败");
     } finally {
@@ -156,9 +182,82 @@ export function BacktestPanel({
     }
   };
 
+  const handleTogglePin = async (run: BacktestResultResponse) => {
+    setBusy(true);
+    onError(null);
+    try {
+      const updated = await api.updateBacktest(run.id, { is_pinned: !run.is_pinned });
+      const nextRuns = sortRunsPinnedFirst(
+        backtestRuns.map((r) => (r.id === run.id ? updated : r))
+      );
+      onRunsChanged(nextRuns);
+      if (activeBacktest?.id === run.id) onSelectActiveBacktest(updated);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "更新置顶状态失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveNote = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!noteRun) return;
+    setBusy(true);
+    onError(null);
+    try {
+      const updated = await api.updateBacktest(noteRun.id, { note: noteDraft.trim() });
+      const nextRuns = backtestRuns.map((r) => (r.id === noteRun.id ? updated : r));
+      onRunsChanged(nextRuns);
+      if (activeBacktest?.id === noteRun.id) onSelectActiveBacktest(updated);
+      setNoteRun(null);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "保存备注失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePreviewPrune = async (keepLatestVal: number) => {
+    setBusy(true);
+    onError(null);
+    try {
+      const res = await api.pruneBacktests(symbol, keepLatestVal, true);
+      setPrunePreview(res);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "预览清理失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmPrune = async () => {
+    setBusy(true);
+    onError(null);
+    try {
+      const res = await api.pruneBacktests(symbol, pruneKeepLatest, false);
+      const removed = new Set(res.candidate_ids);
+      const nextRuns = backtestRuns.filter((r) => !removed.has(r.id));
+      onRunsChanged(nextRuns);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of removed) next.delete(id);
+        return next;
+      });
+      if (activeBacktest && removed.has(activeBacktest.id)) {
+        onSelectActiveBacktest(nextRuns[0] ?? null);
+      }
+      setPruneOpen(false);
+      setPrunePreview(null);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : "执行清理失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleConfirmSingleDelete = async () => {
     if (!confirmDeleteRun) return;
-    setDeleting(true);
+    setBusy(true);
     onError(null);
     try {
       const deletedId = confirmDeleteRun.id;
@@ -177,14 +276,14 @@ export function BacktestPanel({
     } catch (err) {
       onError(err instanceof Error ? err.message : "删除回测记录失败");
     } finally {
-      setDeleting(false);
+      setBusy(false);
     }
   };
 
   const handleConfirmBatchDelete = async () => {
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
-    setDeleting(true);
+    setBusy(true);
     onError(null);
     try {
       await api.batchDeleteBacktests(symbol, ids);
@@ -199,7 +298,7 @@ export function BacktestPanel({
     } catch (err) {
       onError(err instanceof Error ? err.message : "批量删除回测记录失败");
     } finally {
-      setDeleting(false);
+      setBusy(false);
     }
   };
 
@@ -209,11 +308,8 @@ export function BacktestPanel({
   );
 
   const toggleSelectAll = () => {
-    if (allSelected) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(backtestRuns.map((r) => r.id)));
-    }
+    if (allSelected) setSelectedIds(new Set());
+    else setSelectedIds(new Set(backtestRuns.map((r) => r.id)));
   };
 
   const toggleSelectOne = (id: number) => {
@@ -369,7 +465,7 @@ export function BacktestPanel({
       {/* Visual Backtest History Manager */}
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h3 className="m-0 text-sm font-semibold">历史回测记录 ({backtestRuns.length})</h3>
             {activeBacktest && (
               <span className="text-xs v-mono" style={{ color: "var(--v-ink-3)" }}>
@@ -377,7 +473,7 @@ export function BacktestPanel({
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             {activeBacktest && (
               <button
                 type="button"
@@ -386,6 +482,20 @@ export function BacktestPanel({
                 style={{ padding: "4px 9px" }}
               >
                 清除图上买卖点
+              </button>
+            )}
+            {backtestRuns.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPruneOpen(true);
+                  handlePreviewPrune(pruneKeepLatest);
+                }}
+                className="v-btn v-btn--neutral text-xs"
+                style={{ padding: "4px 9px" }}
+              >
+                <Eraser size={13} />
+                <span>清理旧记录</span>
               </button>
             )}
             {selectedIds.size > 0 && (
@@ -419,7 +529,7 @@ export function BacktestPanel({
                       onChange={toggleSelectAll}
                     />
                   </th>
-                  <th>ID / 策略名</th>
+                  <th>ID / 策略名 / 备注</th>
                   <th>回测区间</th>
                   <th className="num">总收益</th>
                   <th className="num">最大回撤</th>
@@ -431,6 +541,7 @@ export function BacktestPanel({
               <tbody>
                 {backtestRuns.map((run) => {
                   const isActive = activeBacktest?.id === run.id;
+                  const pinned = Boolean(run.is_pinned);
                   return (
                     <tr
                       key={run.id}
@@ -447,14 +558,22 @@ export function BacktestPanel({
                         />
                       </td>
                       <td>
-                        <div className="font-medium text-xs">
-                          <span className="v-mono mr-1" style={{ color: "var(--v-ink-3)" }}>
+                        <div className="font-medium text-xs flex items-center gap-1">
+                          {pinned && (
+                            <Pin
+                              size={11}
+                              style={{ color: "var(--v-accent)" }}
+                              aria-label="已置顶"
+                            />
+                          )}
+                          <span className="v-mono" style={{ color: "var(--v-ink-3)" }}>
                             #{run.id}
                           </span>
-                          {run.strategy_name}
+                          <span>{run.strategy_name}</span>
                         </div>
                         <div className="text-[11px] v-mono" style={{ color: "var(--v-ink-3)" }}>
                           {fmtDateTime(run.created_at)}
+                          {run.note ? ` · ${run.note}` : ""}
                         </div>
                       </td>
                       <td className="v-mono text-xs whitespace-nowrap">
@@ -490,6 +609,33 @@ export function BacktestPanel({
                           </button>
                           <button
                             type="button"
+                            disabled={busy}
+                            onClick={() => handleTogglePin(run)}
+                            className="v-btn v-btn--neutral text-[11px]"
+                            style={{
+                              padding: "3px 6px",
+                              color: pinned ? "var(--v-accent)" : undefined,
+                            }}
+                            title={pinned ? "取消置顶" : "置顶此记录（清理旧记录时自动保留）"}
+                            aria-label={pinned ? `取消置顶 #${run.id}` : `置顶 #${run.id}`}
+                          >
+                            {pinned ? <PinOff size={12} /> : <Pin size={12} />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNoteRun(run);
+                              setNoteDraft(run.note ?? "");
+                            }}
+                            className="v-btn v-btn--neutral text-[11px]"
+                            style={{ padding: "3px 6px" }}
+                            title="编辑备注"
+                            aria-label={`备注 #${run.id}`}
+                          >
+                            <StickyNote size={12} />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => handleLoadRunParams(run)}
                             className="v-btn v-btn--neutral text-[11px]"
                             style={{ padding: "3px 7px" }}
@@ -514,7 +660,7 @@ export function BacktestPanel({
                             type="button"
                             onClick={() => setConfirmDeleteRun(run)}
                             className="v-btn v-btn--neutral text-[11px]"
-                            style={{ padding: "3px 7px", color: "var(--v-err)" }}
+                            style={{ padding: "3px 6px", color: "var(--v-err)" }}
                             title="删除此回测记录"
                             aria-label={`删除回测 #${run.id}`}
                           >
@@ -642,6 +788,106 @@ export function BacktestPanel({
         </div>
       )}
 
+      {/* Modal: Edit Note */}
+      <ModalDialog
+        open={noteRun != null}
+        onClose={() => setNoteRun(null)}
+        title={`编辑回测 #${noteRun?.id ?? ""} 备注`}
+        subtitle={noteRun?.strategy_name ?? ""}
+      >
+        <form onSubmit={handleSaveNote} className="flex flex-col gap-3 text-xs">
+          <div>
+            <label className="block mb-1 font-medium">备注内容（最多 200 字）</label>
+            <textarea
+              rows={3}
+              maxLength={200}
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.target.value)}
+              placeholder="如：MA5/30 胜率高但回撤偏大，仅作基线参考"
+              className="v-textarea"
+              autoFocus
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setNoteRun(null)} className="v-btn v-btn--neutral">
+              取消
+            </button>
+            <button type="submit" disabled={busy} className="v-btn v-btn--primary">
+              {busy ? "保存中…" : "保存备注"}
+            </button>
+          </div>
+        </form>
+      </ModalDialog>
+
+      {/* Modal: Previewable Prune Old Runs */}
+      <ModalDialog
+        open={pruneOpen}
+        onClose={() => {
+          setPruneOpen(false);
+          setPrunePreview(null);
+        }}
+        title={`预览式清理 ${symbol} 旧回测记录`}
+        subtitle="已置顶的回测记录会自动跳过保护，仅清理较早的未置顶记录。"
+      >
+        <div className="flex flex-col gap-3 text-xs">
+          <div className="flex items-end gap-2">
+            <div className="flex-1">
+              <label className="block mb-1 font-medium">保留最新未置顶条数</label>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={pruneKeepLatest}
+                onChange={(e) => setPruneKeepLatest(Math.max(0, Number(e.target.value)))}
+                className="v-input v-mono"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => handlePreviewPrune(pruneKeepLatest)}
+              className="v-btn v-btn--neutral"
+            >
+              刷新预览
+            </button>
+          </div>
+
+          {prunePreview && (
+            <div className="v-well-md p-3 flex flex-col gap-1 v-mono">
+              <div>
+                预计清理：<strong>{prunePreview.candidate_count}</strong> 条旧记录
+              </div>
+              <div style={{ color: "var(--v-ink-2)" }}>
+                已自动保护置顶记录：{prunePreview.skipped_pinned_count} 条
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                setPruneOpen(false);
+                setPrunePreview(null);
+              }}
+              className="v-btn v-btn--neutral"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={busy || !prunePreview || prunePreview.candidate_count === 0}
+              onClick={handleConfirmPrune}
+              className="v-btn v-btn--warn"
+            >
+              {busy
+                ? "清理中…"
+                : `确认清理 ${prunePreview?.candidate_count ?? 0} 条`}
+            </button>
+          </div>
+        </div>
+      </ModalDialog>
+
       {/* Modal: Confirm Single Delete */}
       <ModalDialog
         open={confirmDeleteRun != null}
@@ -660,10 +906,10 @@ export function BacktestPanel({
           <button
             type="button"
             onClick={handleConfirmSingleDelete}
-            disabled={deleting}
+            disabled={busy}
             className="v-btn v-btn--warn"
           >
-            {deleting ? "删除中…" : "确认删除"}
+            {busy ? "删除中…" : "确认删除"}
           </button>
         </div>
       </ModalDialog>
@@ -686,10 +932,10 @@ export function BacktestPanel({
           <button
             type="button"
             onClick={handleConfirmBatchDelete}
-            disabled={deleting}
+            disabled={busy}
             className="v-btn v-btn--warn"
           >
-            {deleting ? "批量删除中…" : `确认删除 ${selectedIds.size} 条`}
+            {busy ? "批量删除中…" : `确认删除 ${selectedIds.size} 条`}
           </button>
         </div>
       </ModalDialog>

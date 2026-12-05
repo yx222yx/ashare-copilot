@@ -131,6 +131,28 @@ class BacktestBatchDeleteResponse(BaseModel):
     deleted_count: int
 
 
+class BacktestUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    is_pinned: bool | None = None
+    note: str | None = Field(default=None, max_length=200)
+
+
+class BacktestPruneRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: StockSymbol
+    keep_latest: int = Field(default=5, ge=0, le=100)
+    dry_run: bool = True
+
+
+class BacktestPruneResponse(BaseModel):
+    candidate_count: int
+    deleted_count: int
+    skipped_pinned_count: int
+    candidate_ids: list[int]
+
+
 class BacktestTrade(BaseModel):
     trade_date: date
     side: Literal["BUY", "SELL"]
@@ -179,6 +201,8 @@ class BacktestResultResponse(BaseModel):
     equity_curve: list[EquityPoint] = Field(validation_alias=AliasChoices("equity_curve", "equity_curve_json"))
     trades: list[BacktestTrade] = Field(validation_alias=AliasChoices("trades", "trades_json"))
     created_at: datetime
+    is_pinned: bool = False
+    note: str = ""
 
     @field_validator("created_at")
     @classmethod

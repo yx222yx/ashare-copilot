@@ -10,8 +10,18 @@ import {
   type Time,
 } from "lightweight-charts";
 import { fmtMoney, fmtPct } from "../lib/format";
-import { computeIndicatorSeries, type IndicatorPoint } from "../lib/indicators";
-import type { BacktestTrade, DailyBar, Guidance, PlanRead } from "../types/api";
+import {
+  computeIndicatorSeries,
+  summarizeTechnicalState,
+  type IndicatorPoint,
+} from "../lib/indicators";
+import type {
+  BacktestTrade,
+  DailyBar,
+  Guidance,
+  PlanRead,
+  PriceAdjustment,
+} from "../types/api";
 
 interface StockKlineChartProps {
   symbol?: string;
@@ -20,9 +30,13 @@ interface StockKlineChartProps {
   guidance?: Guidance | null;
   backtestTrades: BacktestTrade[];
   theme: "light" | "dark";
+  adj?: PriceAdjustment;
+  onChangeAdj?: (next: PriceAdjustment) => void;
+  adjLoading?: boolean;
 }
 
-type SubPaneMode = "VOL" | "MACD";
+type MainOverlayMode = "MA" | "BOLL" | "NONE";
+type SubPaneMode = "MACD" | "VOL" | "KDJ" | "RSI";
 
 function fmtVolCompact(vol: number): string {
   const hands = vol / 100;
@@ -37,6 +51,9 @@ export function StockKlineChart({
   guidance = null,
   backtestTrades,
   theme,
+  adj = "raw",
+  onChangeAdj,
+  adjLoading = false,
 }: StockKlineChartProps) {
   const effectiveSymbol = symbol ?? bars[0]?.symbol ?? "";
   const mainContainerRef = useRef<HTMLDivElement>(null);
@@ -45,27 +62,29 @@ export function StockKlineChart({
   const mainChartRef = useRef<IChartApi | null>(null);
   const subChartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
-  const ma5SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
-  const ma10SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
-  const ma20SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
-  const ma60SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+
+  // Main overlay series (reused for MA or BOLL)
+  const line1Ref = useRef<ISeriesApi<"Line"> | null>(null);
+  const line2Ref = useRef<ISeriesApi<"Line"> | null>(null);
+  const line3Ref = useRef<ISeriesApi<"Line"> | null>(null);
+  const line4Ref = useRef<ISeriesApi<"Line"> | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
 
-  const volSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
-  const volMa5SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
-  const volMa10SeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
-  const macdHistSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
-  const difSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
-  const deaSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  // Sub-pane series
+  const subHistRef = useRef<ISeriesApi<"Histogram"> | null>(null);
+  const subLine1Ref = useRef<ISeriesApi<"Line"> | null>(null);
+  const subLine2Ref = useRef<ISeriesApi<"Line"> | null>(null);
+  const subLine3Ref = useRef<ISeriesApi<"Line"> | null>(null);
 
   const fittedSymbolRef = useRef<string>("");
   const syncingRangeRef = useRef(false);
 
-  const [showMa, setShowMa] = useState(true);
+  const [mainOverlay, setMainOverlay] = useState<MainOverlayMode>("MA");
   const [subPane, setSubPane] = useState<SubPaneMode>("MACD");
   const [hoveredDate, setHoveredDate] = useState<string | null>(null);
 
   const series = useMemo(() => computeIndicatorSeries(bars), [bars]);
+  const summary = useMemo(() => summarizeTechnicalState(series), [series]);
   const pointByDate = useMemo(() => {
     const map = new Map<string, IndicatorPoint>();
     for (const pt of series) map.set(pt.bar.trade_date, pt);
@@ -122,7 +141,7 @@ export function StockKlineChart({
 
     const subChart = createChart(subEl, {
       width: subEl.clientWidth,
-      height: 135,
+      height: 140,
       layout: commonLayout,
       grid: { vertLines: { color: gridColor }, horzLines: { color: gridColor } },
       crosshair: { mode: CrosshairMode.Normal },
@@ -141,67 +160,54 @@ export function StockKlineChart({
       borderVisible: false,
     });
 
-    ma5SeriesRef.current = mainChart.addLineSeries({
+    line1Ref.current = mainChart.addLineSeries({
       color: isDark ? "#F2C97D" : "#C48A1A",
       lineWidth: 1,
       priceLineVisible: false,
       lastValueVisible: false,
     });
-    ma10SeriesRef.current = mainChart.addLineSeries({
+    line2Ref.current = mainChart.addLineSeries({
       color: isDark ? "#9797F2" : "#292994",
       lineWidth: 1,
       priceLineVisible: false,
       lastValueVisible: false,
     });
-    ma20SeriesRef.current = mainChart.addLineSeries({
+    line3Ref.current = mainChart.addLineSeries({
       color: isDark ? "#E88CD2" : "#A23E8B",
       lineWidth: 1,
       priceLineVisible: false,
       lastValueVisible: false,
     });
-    ma60SeriesRef.current = mainChart.addLineSeries({
+    line4Ref.current = mainChart.addLineSeries({
       color: isDark ? "#68D4CA" : "#25837A",
       lineWidth: 1,
       priceLineVisible: false,
       lastValueVisible: false,
     });
 
-    volSeriesRef.current = subChart.addHistogramSeries({
-      priceFormat: { type: "volume" },
+    subHistRef.current = subChart.addHistogramSeries({
       priceLineVisible: false,
       lastValueVisible: false,
     });
-    volMa5SeriesRef.current = subChart.addLineSeries({
-      color: isDark ? "#F2C97D" : "#C48A1A",
-      lineWidth: 1,
-      priceLineVisible: false,
-      lastValueVisible: false,
-    });
-    volMa10SeriesRef.current = subChart.addLineSeries({
-      color: isDark ? "#9797F2" : "#292994",
-      lineWidth: 1,
-      priceLineVisible: false,
-      lastValueVisible: false,
-    });
-
-    macdHistSeriesRef.current = subChart.addHistogramSeries({
-      priceLineVisible: false,
-      lastValueVisible: false,
-    });
-    difSeriesRef.current = subChart.addLineSeries({
+    subLine1Ref.current = subChart.addLineSeries({
       color: isDark ? "#F2C97D" : "#B7561A",
       lineWidth: 1,
       priceLineVisible: false,
       lastValueVisible: false,
     });
-    deaSeriesRef.current = subChart.addLineSeries({
+    subLine2Ref.current = subChart.addLineSeries({
       color: isDark ? "#9797F2" : "#292994",
       lineWidth: 1,
       priceLineVisible: false,
       lastValueVisible: false,
     });
+    subLine3Ref.current = subChart.addLineSeries({
+      color: isDark ? "#E88CD2" : "#A23E8B",
+      lineWidth: 1,
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
 
-    // Bidirectional logical range sync between main & sub chart
     const syncMainToSub = () => {
       if (syncingRangeRef.current) return;
       const range = mainChart.timeScale().getVisibleLogicalRange();
@@ -240,7 +246,6 @@ export function StockKlineChart({
     });
     ro.observe(mainEl);
 
-    // Force initial fit after recreation
     fittedSymbolRef.current = "";
 
     return () => {
@@ -254,7 +259,7 @@ export function StockKlineChart({
     };
   }, [hasBars, theme]);
 
-  // Update OHLCV, MA, and Sub-Pane data without destroying chart or resetting zoom
+  // Update OHLCV, Main Overlay (MA/BOLL), and Sub-Pane (MACD/VOL/KDJ/RSI) without losing zoom
   useEffect(() => {
     const candleSeries = candleSeriesRef.current;
     const mainChart = mainChartRef.current;
@@ -280,29 +285,38 @@ export function StockKlineChart({
         .filter((pt) => getter(pt) != null)
         .map((pt) => ({ time: pt.bar.trade_date as Time, value: getter(pt) as number }));
 
-    ma5SeriesRef.current?.setData(showMa ? toLineData((pt) => pt.ma5) : []);
-    ma10SeriesRef.current?.setData(showMa ? toLineData((pt) => pt.ma10) : []);
-    ma20SeriesRef.current?.setData(showMa ? toLineData((pt) => pt.ma20) : []);
-    ma60SeriesRef.current?.setData(showMa ? toLineData((pt) => pt.ma60) : []);
+    if (mainOverlay === "MA") {
+      line1Ref.current?.setData(toLineData((pt) => pt.ma5));
+      line2Ref.current?.setData(toLineData((pt) => pt.ma10));
+      line3Ref.current?.setData(toLineData((pt) => pt.ma20));
+      line4Ref.current?.setData(toLineData((pt) => pt.ma60));
+    } else if (mainOverlay === "BOLL") {
+      line1Ref.current?.setData(toLineData((pt) => pt.bollUpper));
+      line2Ref.current?.setData(toLineData((pt) => pt.bollMid));
+      line3Ref.current?.setData(toLineData((pt) => pt.bollLower));
+      line4Ref.current?.setData([]);
+    } else {
+      line1Ref.current?.setData([]);
+      line2Ref.current?.setData([]);
+      line3Ref.current?.setData([]);
+      line4Ref.current?.setData([]);
+    }
 
     if (subPane === "VOL") {
-      volSeriesRef.current?.setData(
+      subHistRef.current?.applyOptions({ priceFormat: { type: "volume" } });
+      subHistRef.current?.setData(
         series.map((pt) => ({
           time: pt.bar.trade_date as Time,
           value: pt.bar.volume,
           color: pt.bar.close >= pt.bar.open ? upBar : downBar,
         }))
       );
-      volMa5SeriesRef.current?.setData(toLineData((pt) => pt.volMa5));
-      volMa10SeriesRef.current?.setData(toLineData((pt) => pt.volMa10));
-      macdHistSeriesRef.current?.setData([]);
-      difSeriesRef.current?.setData([]);
-      deaSeriesRef.current?.setData([]);
-    } else {
-      volSeriesRef.current?.setData([]);
-      volMa5SeriesRef.current?.setData([]);
-      volMa10SeriesRef.current?.setData([]);
-      macdHistSeriesRef.current?.setData(
+      subLine1Ref.current?.setData(toLineData((pt) => pt.volMa5));
+      subLine2Ref.current?.setData(toLineData((pt) => pt.volMa10));
+      subLine3Ref.current?.setData([]);
+    } else if (subPane === "MACD") {
+      subHistRef.current?.applyOptions({ priceFormat: { type: "price", precision: 3, minMove: 0.001 } });
+      subHistRef.current?.setData(
         series
           .filter((pt) => pt.macdHist != null)
           .map((pt) => ({
@@ -311,8 +325,20 @@ export function StockKlineChart({
             color: (pt.macdHist as number) >= 0 ? upBar : downBar,
           }))
       );
-      difSeriesRef.current?.setData(toLineData((pt) => pt.dif));
-      deaSeriesRef.current?.setData(toLineData((pt) => pt.dea));
+      subLine1Ref.current?.setData(toLineData((pt) => pt.dif));
+      subLine2Ref.current?.setData(toLineData((pt) => pt.dea));
+      subLine3Ref.current?.setData([]);
+    } else if (subPane === "KDJ") {
+      subHistRef.current?.setData([]);
+      subLine1Ref.current?.setData(toLineData((pt) => pt.kdjK));
+      subLine2Ref.current?.setData(toLineData((pt) => pt.kdjD));
+      subLine3Ref.current?.setData(toLineData((pt) => pt.kdjJ));
+    } else {
+      // RSI(6,12,24)
+      subHistRef.current?.setData([]);
+      subLine1Ref.current?.setData(toLineData((pt) => pt.rsi6));
+      subLine2Ref.current?.setData(toLineData((pt) => pt.rsi12));
+      subLine3Ref.current?.setData(toLineData((pt) => pt.rsi24));
     }
 
     if (fittedSymbolRef.current !== effectiveSymbol) {
@@ -326,7 +352,7 @@ export function StockKlineChart({
       const range = mainChart.timeScale().getVisibleLogicalRange();
       if (range) subChart.timeScale().setVisibleLogicalRange(range);
     }
-  }, [series, showMa, subPane, theme, effectiveSymbol]);
+  }, [series, mainOverlay, subPane, theme, effectiveSymbol]);
 
   // Update plan price lines in place
   useEffect(() => {
@@ -434,48 +460,155 @@ export function StockKlineChart({
 
   return (
     <div className="flex flex-col gap-2 min-w-0">
-      {/* Controls & Tonghuashun-style OHLCV/MA Crosshair Legend */}
+      {/* Objective Technical Summary Pills */}
+      {hasBars && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+          {summary.maAlignment && (
+            <span
+              className="v-pill"
+              style={{
+                backgroundColor:
+                  summary.maAlignment === "多头排列"
+                    ? "var(--v-err-soft)"
+                    : summary.maAlignment === "空头排列"
+                      ? "var(--v-teal-soft)"
+                      : "var(--v-well)",
+                color:
+                  summary.maAlignment === "多头排列"
+                    ? "var(--v-err)"
+                    : summary.maAlignment === "空头排列"
+                      ? "var(--v-teal-text)"
+                      : "var(--v-ink-2)",
+              }}
+            >
+              {summary.maAlignment}
+            </span>
+          )}
+          {summary.macdState && (
+            <span
+              className="v-pill"
+              style={{
+                backgroundColor:
+                  summary.macdState.includes("金叉") || summary.macdState.includes("红柱")
+                    ? "var(--v-err-soft)"
+                    : "var(--v-teal-soft)",
+                color:
+                  summary.macdState.includes("金叉") || summary.macdState.includes("红柱")
+                    ? "var(--v-err)"
+                    : "var(--v-teal-text)",
+              }}
+            >
+              {summary.macdState}
+            </span>
+          )}
+          {summary.ma20DeviationPct != null && (
+            <span
+              className="v-pill v-mono"
+              style={{ backgroundColor: "var(--v-well)", color: "var(--v-ink-2)" }}
+            >
+              距 MA20 {fmtPct(summary.ma20DeviationPct)}
+            </span>
+          )}
+          {summary.kdjState && (
+            <span
+              className="v-pill"
+              style={{ backgroundColor: "var(--v-accent-soft)", color: "var(--v-accent)" }}
+            >
+              {summary.kdjState}
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Controls: Main Overlay + Sub-Pane + Adjustment Basis + Reset */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          <button
-            type="button"
-            onClick={() => setShowMa((v) => !v)}
-            className={`v-btn text-xs ${showMa ? "v-btn--primary" : "v-btn--neutral"}`}
-            style={{ padding: "3px 9px" }}
-          >
-            均线 MA5/10/20/60
-          </button>
-          <span className="text-[11px] mx-1" style={{ color: "var(--v-ink-3)" }}>
+          <span className="text-[11px]" style={{ color: "var(--v-ink-3)" }}>
+            主图：
+          </span>
+          {(
+            [
+              { id: "MA", label: "均线 MA" },
+              { id: "BOLL", label: "BOLL(20,2)" },
+              { id: "NONE", label: "裸K" },
+            ] as const
+          ).map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => setMainOverlay(m.id)}
+              className={`v-btn text-xs ${mainOverlay === m.id ? "v-btn--primary" : "v-btn--neutral"}`}
+              style={{ padding: "3px 8px" }}
+            >
+              {m.label}
+            </button>
+          ))}
+
+          <span className="text-[11px] ml-1" style={{ color: "var(--v-ink-3)" }}>
             副图：
           </span>
-          {(["MACD", "VOL"] as const).map((mode) => (
+          {(["MACD", "VOL", "KDJ", "RSI"] as const).map((mode) => (
             <button
               key={mode}
               type="button"
               onClick={() => setSubPane(mode)}
               className={`v-btn text-xs ${subPane === mode ? "v-btn--primary" : "v-btn--neutral"}`}
-              style={{ padding: "3px 9px" }}
+              style={{ padding: "3px 8px" }}
             >
-              {mode === "MACD" ? "MACD (12,26,9)" : "成交量 VOL"}
+              {mode}
             </button>
           ))}
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            mainChartRef.current?.timeScale().fitContent();
-            const r = mainChartRef.current?.timeScale().getVisibleLogicalRange();
-            if (r) subChartRef.current?.timeScale().setVisibleLogicalRange(r);
-          }}
-          className="v-btn v-btn--neutral text-xs"
-          style={{ padding: "3px 8px" }}
-        >
-          重置视野
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onChangeAdj && (
+            <div className="flex items-center gap-1">
+              {(
+                [
+                  { id: "raw", label: "未复权" },
+                  { id: "qfq", label: "前复权" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={adjLoading}
+                  onClick={() => onChangeAdj(opt.id)}
+                  className={`v-btn text-xs ${adj === opt.id ? "v-btn--tonal" : "v-btn--neutral"}`}
+                  style={{
+                    padding: "3px 8px",
+                    backgroundColor: adj === opt.id ? "var(--v-accent-soft)" : undefined,
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              mainChartRef.current?.timeScale().fitContent();
+              const r = mainChartRef.current?.timeScale().getVisibleLogicalRange();
+              if (r) subChartRef.current?.timeScale().setVisibleLogicalRange(r);
+            }}
+            className="v-btn v-btn--neutral text-xs"
+            style={{ padding: "3px 8px" }}
+          >
+            重置视野
+          </button>
+        </div>
       </div>
 
-      {/* Dynamic OHLCV + MA Readout Strip */}
+      {adj === "qfq" && (
+        <div className="v-callout v-callout--insight text-xs">
+          <span>
+            当前为<strong>前复权 (qfq)</strong> 视图（适合观察连续趋势与均线/MACD）；计划买区、硬止损价与历史回测均按未复权实盘价执行。
+          </span>
+        </div>
+      )}
+
+      {/* Dynamic OHLCV + Overlay + Sub-Pane Readout Strip */}
       {activePoint && (
         <div className="v-well-md px-3 py-2 flex flex-col gap-1 text-[11.5px] v-mono">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
@@ -503,7 +636,7 @@ export function StockKlineChart({
           </div>
 
           <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]">
-            {showMa && (
+            {mainOverlay === "MA" && (
               <>
                 <span style={{ color: theme === "dark" ? "#F2C97D" : "#A3700A" }}>
                   MA5 {activePoint.ma5 != null ? activePoint.ma5.toFixed(2) : "—"}
@@ -519,7 +652,20 @@ export function StockKlineChart({
                 </span>
               </>
             )}
-            {subPane === "MACD" ? (
+            {mainOverlay === "BOLL" && (
+              <>
+                <span style={{ color: theme === "dark" ? "#F2C97D" : "#A3700A" }}>
+                  UP {activePoint.bollUpper != null ? activePoint.bollUpper.toFixed(2) : "—"}
+                </span>
+                <span style={{ color: "var(--v-accent)" }}>
+                  MID {activePoint.bollMid != null ? activePoint.bollMid.toFixed(2) : "—"}
+                </span>
+                <span style={{ color: theme === "dark" ? "#E88CD2" : "#8E2E78" }}>
+                  DN {activePoint.bollLower != null ? activePoint.bollLower.toFixed(2) : "—"}
+                </span>
+              </>
+            )}
+            {subPane === "MACD" && (
               <>
                 <span style={{ color: "var(--v-orange-text)" }}>
                   DIF {activePoint.dif != null ? activePoint.dif.toFixed(3) : "—"}
@@ -540,13 +686,40 @@ export function StockKlineChart({
                   MACD {activePoint.macdHist != null ? activePoint.macdHist.toFixed(3) : "—"}
                 </span>
               </>
-            ) : (
+            )}
+            {subPane === "VOL" && (
               <>
                 <span style={{ color: theme === "dark" ? "#F2C97D" : "#A3700A" }}>
                   VOL5 {activePoint.volMa5 != null ? fmtVolCompact(activePoint.volMa5) : "—"}
                 </span>
                 <span style={{ color: "var(--v-accent)" }}>
                   VOL10 {activePoint.volMa10 != null ? fmtVolCompact(activePoint.volMa10) : "—"}
+                </span>
+              </>
+            )}
+            {subPane === "KDJ" && (
+              <>
+                <span style={{ color: "var(--v-orange-text)" }}>
+                  K {activePoint.kdjK != null ? activePoint.kdjK.toFixed(2) : "—"}
+                </span>
+                <span style={{ color: "var(--v-accent)" }}>
+                  D {activePoint.kdjD != null ? activePoint.kdjD.toFixed(2) : "—"}
+                </span>
+                <span style={{ color: theme === "dark" ? "#E88CD2" : "#8E2E78" }}>
+                  J {activePoint.kdjJ != null ? activePoint.kdjJ.toFixed(2) : "—"}
+                </span>
+              </>
+            )}
+            {subPane === "RSI" && (
+              <>
+                <span style={{ color: "var(--v-orange-text)" }}>
+                  RSI6 {activePoint.rsi6 != null ? activePoint.rsi6.toFixed(2) : "—"}
+                </span>
+                <span style={{ color: "var(--v-accent)" }}>
+                  RSI12 {activePoint.rsi12 != null ? activePoint.rsi12.toFixed(2) : "—"}
+                </span>
+                <span style={{ color: theme === "dark" ? "#E88CD2" : "#8E2E78" }}>
+                  RSI24 {activePoint.rsi24 != null ? activePoint.rsi24.toFixed(2) : "—"}
                 </span>
               </>
             )}
@@ -574,11 +747,8 @@ export function StockKlineChart({
         ) : (
           <div className="flex flex-col gap-1">
             <div ref={mainContainerRef} className="w-full h-[310px]" />
-            <div
-              className="pt-1"
-              style={{ borderTop: "1px dashed var(--v-rule)" }}
-            >
-              <div ref={subContainerRef} className="w-full h-[135px]" />
+            <div className="pt-1" style={{ borderTop: "1px dashed var(--v-rule)" }}>
+              <div ref={subContainerRef} className="w-full h-[140px]" />
             </div>
           </div>
         )}

@@ -21,3 +21,5 @@ class BacktestRun(Base):
     equity_curve_json: Mapped[list[dict]] = mapped_column(JSON)
     trades_json: Mapped[list[dict]] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    is_pinned: Mapped[bool] = mapped_column(default=False)
+    note: Mapped[str] = mapped_column(default="")

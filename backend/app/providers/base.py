@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict
 
 SectorKind = Literal["industry", "concept"]
 SectorOrder = Literal["desc", "asc"]
+PriceAdjustment = Literal["raw", "qfq"]
 
 
 class MarketData(BaseModel):
@@ -140,8 +141,8 @@ class UpstreamError(RuntimeError):
 
 class MarketDataProvider(ABC):
     @abstractmethod
-    def get_bars(self, symbol: str, days: int) -> list[DailyBar]:
-        """Return up to days unadjusted daily bars in chronological order."""
+    def get_bars(self, symbol: str, days: int, adj: PriceAdjustment = "raw") -> list[DailyBar]:
+        """Return up to days daily bars in chronological order using the requested price basis."""
 
     def get_index_bars(self, index_code: str, days: int) -> list[DailyBar]:
         raise UpstreamError("Not implemented")

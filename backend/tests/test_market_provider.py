@@ -43,8 +43,8 @@ class StubMarketDataProvider(MarketDataProvider):
             raise UpstreamError("simulated outage")
         return self.calls[name]
 
-    def get_bars(self, symbol, days):
-        self.bars_requests.append((symbol, days))
+    def get_bars(self, symbol, days, adj="raw"):
+        self.bars_requests.append((symbol, days, adj))
         return self._bars(symbol, days, self._next("bars"))
 
     def get_index_bars(self, index_code, days):
@@ -202,7 +202,7 @@ def test_coverage_and_scope(market_api):
     assert client.get(bars, params={"days": 2}).json() == first_bars[-2:]
     assert len(client.get(bars, params={"days": 150}).json()) == 150
     client.get(bars, params={"days": 2, "refresh": "true"})
-    assert provider.bars_requests == [(SYMBOL, 120), (SYMBOL, 150), (SYMBOL, 150)]
+    assert provider.bars_requests == [(SYMBOL, 120, "raw"), (SYMBOL, 150, "raw"), (SYMBOL, 150, "raw")]
 
     news = "/api/market/news"
     assert len(client.get(news).json()) == 30
@@ -210,6 +210,32 @@ def test_coverage_and_scope(market_api):
     company = client.get(news, params={"symbol": SYMBOL, "limit": 2}).json()
     assert [item["symbol"] for item in company] == [SYMBOL, SYMBOL]
     assert provider.news_requests == [(None, 30), (SYMBOL, 2)]
+
+
+def test_stock_bars_route_isolates_price_adjustment_cache(market_api):
+    client, provider, engine = market_api
+    route = f"/api/stocks/{SYMBOL}/bars"
+
+    raw = client.get(route, params={"days": 2})
+    adjusted = client.get(route, params={"days": 2, "adj": "qfq"})
+    assert raw.headers["X-Market-Cache"] == adjusted.headers["X-Market-Cache"] == "MISS"
+    assert [(bar["symbol"], bar["close"]) for bar in raw.json()] == [(SYMBOL, 1)] * 2
+    assert [(bar["symbol"], bar["close"]) for bar in adjusted.json()] == [(SYMBOL, 2)] * 2
+
+    refreshed = client.get(route, params={"days": 2, "adj": "qfq", "refresh": True})
+    assert refreshed.headers["X-Market-Cache"] == "MISS"
+    assert [bar["close"] for bar in refreshed.json()] == [3, 3]
+
+    for adj, expected in [("raw", raw), ("qfq", refreshed)]:
+        cached = client.get(route, params={"days": 2, "adj": adj})
+        assert cached.headers["X-Market-Cache"] == "HIT"
+        assert cached.json() == expected.json()
+
+    with engine.connect() as connection:
+        rows = connection.execute(models.StockDailyBar.__table__.select())
+        assert {row.scope: row.payload for row in rows} == {SYMBOL: raw.json(), f"{SYMBOL}:qfq": refreshed.json()}
+    assert provider.bars_requests == [(SYMBOL, 2, "raw"), (SYMBOL, 2, "qfq"), (SYMBOL, 2, "qfq")]
+    assert client.get(route, params={"adj": "hfq"}).status_code == 422
 
 
 def test_index_bars_cache_slices_latest_and_isolates_index_and_stock_scopes(market_api):
@@ -496,6 +522,41 @@ def test_shared_tencent_kline_keeps_stock_volume_conversion(symbol, code, volume
     with httpx.Client(transport=httpx.MockTransport(handle)) as client:
         bar, = market_provider.PublicHttpMarketDataProvider(client).get_bars(symbol, 1)
     assert (bar.symbol, bar.volume, bar.amount) == (symbol, volume, None)
+
+
+@pytest.mark.parametrize(("adj", "adjusted_close", "expected_close"), [
+    ("raw", "9", 11), ("qfq", "9", 9), ("qfq", None, 11),
+])
+def test_tencent_stock_bars_use_requested_adjustment(adj, adjusted_close, expected_close):
+    code = f"sz{SYMBOL}"
+    trade_date = NOW.date().isoformat()
+
+    def handle(request):
+        adjustment = "qfq" if adj == "qfq" else ""
+        assert request.url.params["param"] == f"{code},day,,,1,{adjustment}"
+        return httpx.Response(200, json={"code": 0, "data": {code: {
+            "day": [[trade_date, "10", "11", "12", "9", "15"]],
+            "qfqday": [[trade_date, "8", adjusted_close, "10", "7", "15"]] if adjusted_close else [],
+        }}})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        bar, = market_provider.PublicHttpMarketDataProvider(client).get_bars(SYMBOL, 1, adj=adj)
+    assert (bar.symbol, bar.close, bar.volume) == (SYMBOL, expected_close, 1500)
+
+
+@pytest.mark.parametrize(("adj", "expected_adjust"), [("raw", ""), ("qfq", "qfq")])
+def test_akshare_stock_bars_use_requested_adjustment(adj, expected_adjust):
+    def stock_zh_a_hist_em(*, symbol, start_date, adjust):
+        assert symbol == SYMBOL
+        assert adjust == expected_adjust
+        return SimpleNamespace(to_dict=lambda _: [
+            {"日期": NOW.date(), "开盘": 8, "收盘": 9, "最高": 10, "最低": 7, "成交量": 15, "成交额": 12000},
+        ])
+
+    akshare = SimpleNamespace(stock_zh_a_hist_em=stock_zh_a_hist_em)
+    with httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail("Unexpected HTTP fallback"))) as client:
+        bar, = market_provider.AkshareMarketDataProvider(client, akshare).get_bars(SYMBOL, 1, adj=adj)
+    assert (bar.symbol, bar.close, bar.volume) == (SYMBOL, 9, 1500)
 
 
 def test_http_overview_reads_six_indices_and_optional_turnover():

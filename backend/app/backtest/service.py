@@ -1,7 +1,7 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from app.guardrails.models import TradePlan
@@ -10,7 +10,10 @@ from app.providers.cache_service import MarketCache
 
 from .engine import run_single_stock_backtest
 from .models import BacktestRun
-from .schemas import BacktestBatchDeleteRequest, BacktestRequest, BacktestResultResponse
+from .schemas import (
+    BacktestBatchDeleteRequest, BacktestPruneRequest, BacktestPruneResponse, BacktestRequest,
+    BacktestResultResponse, BacktestUpdateRequest,
+)
 
 
 MAX_SQLITE_ID = (1 << 63) - 1
@@ -73,7 +76,9 @@ def run_backtest(
 def list_backtests(
     db: Session, symbol: str | None = None, plan_id: int | None = None, limit: int = 20,
 ) -> list[BacktestResultResponse]:
-    query = select(BacktestRun).order_by(BacktestRun.created_at.desc(), BacktestRun.id.desc()).limit(limit)
+    query = select(BacktestRun).order_by(
+        BacktestRun.is_pinned.desc(), BacktestRun.created_at.desc(), BacktestRun.id.desc(),
+    ).limit(limit)
     if symbol is not None:
         query = query.where(BacktestRun.symbol == symbol)
     if plan_id is not None:
@@ -84,6 +89,47 @@ def list_backtests(
 def get_backtest(db: Session, run_id: int) -> BacktestResultResponse | None:
     run = db.get(BacktestRun, run_id)
     return BacktestResultResponse.model_validate(run) if run is not None else None
+
+
+def update_backtest(db: Session, run_id: int, request: BacktestUpdateRequest) -> BacktestResultResponse:
+    if not 0 < run_id <= MAX_SQLITE_ID:
+        raise BacktestRunNotFound("Backtest run not found")
+
+    changes = request.model_dump(exclude_none=True)
+    with db.begin():
+        if changes:
+            statement = update(BacktestRun).where(BacktestRun.id == run_id).values(**changes).returning(BacktestRun)
+            run = db.scalar(statement)
+        else:
+            run = db.get(BacktestRun, run_id)
+        if run is None:
+            raise BacktestRunNotFound("Backtest run not found")
+        return BacktestResultResponse.model_validate(run)
+
+
+def prune_backtests(db: Session, request: BacktestPruneRequest) -> BacktestPruneResponse:
+    same_symbol = BacktestRun.symbol == request.symbol
+    candidates = (
+        select(BacktestRun.id)
+        .where(same_symbol, BacktestRun.is_pinned.is_(False))
+        .order_by(BacktestRun.created_at.desc(), BacktestRun.id.desc())
+        .offset(request.keep_latest)
+    )
+    with db.begin():
+        # Use one snapshot for the counts and reserve the write lock before choosing runs to delete.
+        db.connection().exec_driver_sql("BEGIN" if request.dry_run else "BEGIN IMMEDIATE")
+        candidate_ids = list(db.scalars(candidates))
+        skipped_pinned_count = db.scalar(
+            select(func.count()).select_from(BacktestRun).where(same_symbol, BacktestRun.is_pinned.is_(True)),
+        )
+        if not request.dry_run and candidate_ids:
+            db.execute(delete(BacktestRun).where(BacktestRun.id.in_(candidates)))
+    return BacktestPruneResponse(
+        candidate_count=len(candidate_ids),
+        deleted_count=0 if request.dry_run else len(candidate_ids),
+        skipped_pinned_count=skipped_pinned_count,
+        candidate_ids=candidate_ids,
+    )
 
 
 def delete_backtest(db: Session, run_id: int) -> None:

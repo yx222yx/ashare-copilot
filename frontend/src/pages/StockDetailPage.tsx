@@ -11,6 +11,7 @@ import type {
   Guidance,
   Holding,
   PlanRead,
+  PriceAdjustment,
   StockQuote,
   StrategyRuleSpec,
   StrategyTemplateRead,
@@ -40,6 +41,8 @@ export function StockDetailPage({ symbol, theme, initialStrategyId, onSwitchSymb
   const [quoteCacheStatus, setQuoteCacheStatus] = useState<string | null>(null);
   const [bars, setBars] = useState<DailyBar[]>([]);
   const [barsCacheStatus, setBarsCacheStatus] = useState<string | null>(null);
+  const [adj, setAdj] = useState<PriceAdjustment>("raw");
+  const [adjLoading, setAdjLoading] = useState(false);
   const [financials, setFinancials] = useState<FinancialSummary[]>([]);
   const [watchItem, setWatchItem] = useState<WatchlistRead | null>(null);
   const [plans, setPlans] = useState<PlanRead[]>([]);
@@ -110,7 +113,7 @@ export function StockDetailPage({ symbol, theme, initialStrategyId, onSwitchSymb
           api.listStrategies(),
           api.getLedgerSummary(),
           api.getQuoteWithMeta(symbol, refreshMarket),
-          api.getBarsWithMeta(symbol, 365, refreshMarket),
+          api.getBarsWithMeta(symbol, 365, refreshMarket, adj),
           api.getFinancials(symbol, refreshMarket),
           api.getGuidance(symbol),
         ]);
@@ -200,7 +203,7 @@ export function StockDetailPage({ symbol, theme, initialStrategyId, onSwitchSymb
     try {
       const [qRes, bRes, fRes, gRes] = await Promise.allSettled([
         api.getQuoteWithMeta(symbol, true),
-        api.getBarsWithMeta(symbol, 365, true),
+        api.getBarsWithMeta(symbol, 365, true, adj),
         api.getFinancials(symbol, true),
         api.getGuidance(symbol),
       ]);
@@ -222,7 +225,26 @@ export function StockDetailPage({ symbol, theme, initialStrategyId, onSwitchSymb
     } finally {
       if (requestSeqRef.current === seq) setRefreshingMarket(false);
     }
-  }, [symbol]);
+  }, [symbol, adj]);
+
+  const handleChangeAdj = useCallback(
+    async (nextAdj: PriceAdjustment) => {
+      if (!symbol || nextAdj === adj) return;
+      setAdj(nextAdj);
+      setAdjLoading(true);
+      setError(null);
+      try {
+        const res = await api.getBarsWithMeta(symbol, 365, false, nextAdj);
+        setBars(res.data);
+        setBarsCacheStatus(res.cacheStatus);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "切换复权口径失败");
+      } finally {
+        setAdjLoading(false);
+      }
+    },
+    [symbol, adj]
+  );
 
   const refreshPlansAndHolding = useCallback(async () => {
     if (!symbol) return;
@@ -421,6 +443,7 @@ export function StockDetailPage({ symbol, theme, initialStrategyId, onSwitchSymb
           latestBar={latestBar}
           quoteCacheStatus={quoteCacheStatus}
           barsCacheStatus={barsCacheStatus}
+          adj={adj}
         />
       </div>
 
@@ -451,7 +474,7 @@ export function StockDetailPage({ symbol, theme, initialStrategyId, onSwitchSymb
           <div className="xl:col-span-8 min-w-0 flex flex-col gap-5">
             <section className="v-folio p-4">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                <h2 className="m-0 text-base font-semibold">日线走势 · 均线/MACD 指标、策略线与回测买卖点</h2>
+                <h2 className="m-0 text-base font-semibold">日线走势 · MA/BOLL、MACD/KDJ/RSI 指标与回测买卖点</h2>
                 <span className="text-xs" style={{ color: "var(--v-ink-3)" }}>
                   红涨青跌（Vespera 语义） · 蓝紫买区 · 暖橙止损
                 </span>
@@ -463,6 +486,9 @@ export function StockDetailPage({ symbol, theme, initialStrategyId, onSwitchSymb
                 guidance={guidance}
                 backtestTrades={activeBacktest?.trades ?? EMPTY_TRADES}
                 theme={theme}
+                adj={adj}
+                onChangeAdj={handleChangeAdj}
+                adjLoading={adjLoading}
               />
             </section>
 
