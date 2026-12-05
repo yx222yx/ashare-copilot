@@ -1,0 +1,222 @@
+import type {
+  AlertRead,
+  AnalysisRead,
+  BacktestRequest,
+  BacktestResultResponse,
+  BriefRead,
+  CatalystHighlight,
+  CatalystOverview,
+  DailyBar,
+  DeviationRead,
+  DraftInput,
+  EventRead,
+  ExecutionRead,
+  FinancialSummary,
+  GlobalMarket,
+  Guidance,
+  ImportBatch,
+  ImportResult,
+  LedgerSummary,
+  MarketOverview,
+  NewsItem,
+  PlanRead,
+  QuickAssistResponse,
+  SettingsRead,
+  StockQuote,
+  Track,
+  WatchlistInput,
+  WatchlistRead,
+} from "../types/api";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: {
+      ...(init?.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!res.ok) {
+    let message = `HTTP ${res.status}`;
+    try {
+      const data = (await res.json()) as { detail?: unknown };
+      if (typeof data.detail === "string") message = data.detail;
+      else if (Array.isArray(data.detail)) {
+        message = data.detail.map((item: { msg?: string }) => item.msg ?? JSON.stringify(item)).join("; ");
+      }
+    } catch {
+      // ignore non-json body
+    }
+    throw new ApiError(res.status, message);
+  }
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+export const api = {
+  health: () => request<{ status: string }>("/api/health"),
+  getSettings: () => request<SettingsRead>("/api/settings"),
+  updateSettings: (body: Partial<SettingsRead>) =>
+    request<SettingsRead>("/api/settings", { method: "PUT", body: JSON.stringify(body) }),
+
+  getMarketOverview: (refresh = false) =>
+    request<MarketOverview>(`/api/market/overview?refresh=${refresh}`),
+  getGlobalMarket: (refresh = false) =>
+    request<GlobalMarket>(`/api/market/global?refresh=${refresh}`),
+  getMarketNews: (symbol = "", limit = 30, refresh = false) =>
+    request<NewsItem[]>(`/api/market/news?symbol=${encodeURIComponent(symbol)}&limit=${limit}&refresh=${refresh}`),
+
+  getBars: (symbol: string, days = 180, refresh = false) =>
+    request<DailyBar[]>(`/api/stocks/${symbol}/bars?days=${days}&refresh=${refresh}`),
+  getQuote: (symbol: string, refresh = false) =>
+    request<StockQuote>(`/api/stocks/${symbol}/quote?refresh=${refresh}`),
+  getFinancials: (symbol: string, refresh = false) =>
+    request<FinancialSummary[]>(`/api/stocks/${symbol}/financials?refresh=${refresh}`),
+
+  listWatchlist: (track?: Track, stage?: string) => {
+    const q = new URLSearchParams();
+    if (track) q.set("track", track);
+    if (stage) q.set("stage", stage);
+    const qs = q.toString();
+    return request<WatchlistRead[]>(`/api/watchlist${qs ? `?${qs}` : ""}`);
+  },
+  upsertWatchlist: (input: WatchlistInput) =>
+    request<WatchlistRead>("/api/watchlist", { method: "POST", body: JSON.stringify(input) }),
+  patchWatchlist: (symbol: string, patch: Partial<WatchlistInput>) =>
+    request<WatchlistRead>(`/api/watchlist/${symbol}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteWatchlist: (symbol: string) =>
+    request<void>(`/api/watchlist/${symbol}`, { method: "DELETE" }),
+
+  listPlans: (params?: { symbol?: string; status?: string; track?: Track }) => {
+    const q = new URLSearchParams();
+    if (params?.symbol) q.set("symbol", params.symbol);
+    if (params?.status) q.set("status", params.status);
+    if (params?.track) q.set("track", params.track);
+    const qs = q.toString();
+    return request<PlanRead[]>(`/api/plans${qs ? `?${qs}` : ""}`);
+  },
+  saveDraft: (input: DraftInput) =>
+    request<PlanRead>("/api/plans/draft", { method: "POST", body: JSON.stringify(input) }),
+  lockPlan: (planId: number) =>
+    request<PlanRead>(`/api/plans/${planId}/lock`, { method: "POST" }),
+  closePlan: (planId: number) =>
+    request<PlanRead>(`/api/plans/${planId}/close`, { method: "POST" }),
+  switchTrack: (symbol: string, to_track: Track, reason: string) =>
+    request<DeviationRead>(`/api/plans/${symbol}/switch-track`, {
+      method: "POST",
+      body: JSON.stringify({ to_track, reason }),
+    }),
+  listDeviations: (symbol?: string) =>
+    request<DeviationRead[]>(`/api/deviations${symbol ? `?symbol=${symbol}` : ""}`),
+
+  listAlerts: (isRead?: boolean) =>
+    request<AlertRead[]>(`/api/alerts${isRead === undefined ? "" : `?is_read=${isRead}`}`),
+  scanAlerts: () => request<AlertRead[]>("/api/alerts/scan", { method: "POST" }),
+  readAlert: (alertId: number) =>
+    request<AlertRead>(`/api/alerts/${alertId}/read`, { method: "POST" }),
+  getGuidance: (symbol: string) => request<Guidance>(`/api/guardrails/guidance/${symbol}`),
+
+  runBacktest: (body: BacktestRequest) =>
+    request<BacktestResultResponse>("/api/backtests/run", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  listBacktests: (symbol?: string, limit = 15) => {
+    const q = new URLSearchParams({ limit: String(limit) });
+    if (symbol) q.set("symbol", symbol);
+    return request<BacktestResultResponse[]>(`/api/backtests/?${q.toString()}`);
+  },
+
+  getCatalystOverview: (refresh = false) =>
+    request<CatalystOverview>(`/api/catalysts/overview?refresh=${refresh}`),
+  createCatalystEvent: (body: {
+    title: string;
+    summary: string;
+    event_type: "MACRO" | "POLICY" | "SECTOR" | "STOCK";
+    sectors_json: string[];
+    symbols_json: string[];
+    published_at: string;
+    url?: string | null;
+  }) => request<EventRead>("/api/catalysts/events", { method: "POST", body: JSON.stringify(body) }),
+  createCatalystBrief: (body: {
+    source?: "manual" | "deepseek" | "antigravity" | "codex";
+    title: string;
+    global_drivers: string;
+    affected_sectors_json: string[];
+    affected_symbols_json: string[];
+    summary: string;
+    risks: string;
+  }) => request<BriefRead>("/api/catalysts/briefs", { method: "POST", body: JSON.stringify(body) }),
+  getCatalystHighlights: () =>
+    request<Record<string, CatalystHighlight[]>>("/api/catalysts/highlights"),
+
+  listAnalyses: (symbol = "", limit = 20) =>
+    request<AnalysisRead[]>(`/api/ai/analyses?symbol=${encodeURIComponent(symbol)}&limit=${limit}`),
+  aiStockCheck: (symbol: string, question?: string, reasoner = false) =>
+    request<QuickAssistResponse>("/api/ai/stock-check", {
+      method: "POST",
+      body: JSON.stringify({ symbol, question: question || null, save: true, reasoner }),
+    }),
+  aiHoldingCheck: (symbol: string, question?: string, reasoner = false) =>
+    request<QuickAssistResponse>("/api/ai/holding-check", {
+      method: "POST",
+      body: JSON.stringify({ symbol, question: question || null, save: true, reasoner }),
+    }),
+  aiCatalystBrief: (question?: string, reasoner = false) =>
+    request<QuickAssistResponse>("/api/ai/catalyst-brief", {
+      method: "POST",
+      body: JSON.stringify({ question: question || null, save: true, reasoner }),
+    }),
+  aiDraftTweak: (symbol: string, question: string, draft_id?: number) =>
+    request<QuickAssistResponse>("/api/ai/draft-tweak", {
+      method: "POST",
+      body: JSON.stringify({ symbol, question, draft_id: draft_id ?? null, save: true }),
+    }),
+
+  getLedgerSummary: () => request<LedgerSummary>("/api/ledger/summary"),
+  listExecutions: (symbol?: string, track?: Track, limit = 100) => {
+    const q = new URLSearchParams({ limit: String(limit) });
+    if (symbol) q.set("symbol", symbol);
+    if (track) q.set("track", track);
+    return request<ExecutionRead[]>(`/api/ledger/executions?${q.toString()}`);
+  },
+  recordExecution: (body: {
+    symbol: string;
+    name?: string;
+    track?: Track | null;
+    side: "BUY" | "SELL";
+    price: number;
+    quantity: number;
+    fee?: number;
+    tax?: number;
+    executed_at?: string;
+    plan_id?: number | null;
+    notes?: string;
+    exit_reason?: "RELIEF" | "STOP_LOSS" | "CORE_EXIT" | "OVERRIDE" | null;
+  }) => request<ExecutionRead>("/api/ledger/executions", { method: "POST", body: JSON.stringify(body) }),
+  previewBrokerImport: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<ImportBatch>("/api/ledger/import/preview", { method: "POST", body: form });
+  },
+  commitBrokerImport: (batch: ImportBatch) =>
+    request<ImportResult>("/api/ledger/import/commit", {
+      method: "POST",
+      body: JSON.stringify(batch),
+    }),
+  createRemedyPlan: (body: {
+    symbol: string;
+    track?: Track | null;
+    stop_loss_price?: number | null;
+    logic_stop_text?: string;
+    core_exit_rule_text: string;
+  }) => request<PlanRead>("/api/ledger/remedy-plan", { method: "POST", body: JSON.stringify(body) }),
+};

@@ -1,0 +1,461 @@
+@import "tailwindcss";
+
+/* ============================================================================
+   Vespera Design Language v1.1.4 — AShare Copilot Adaptation
+   Warm Swiss Micro-Dot Paper + Borderless Soft Pebble + Semantic Blue Hour Triad
+   ============================================================================ */
+
+@font-face {
+  font-family: 'CommitMonoWeb';
+  src: local('CommitMono Regular'), local('CommitMono-Regular');
+  font-weight: 100 599;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'CommitMonoWeb';
+  src: local('CommitMono Bold'), local('CommitMono-Bold');
+  font-weight: 600 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+
+  --v-paper: #F8F7F3;
+  --v-paper-pdf: #FAF9F5;
+  --v-folio: #FCFBFA;
+  --v-well: #EFECE5;
+  --v-well-hover: #E6E2D8;
+  --v-well-active: #DCD7CB;
+  --v-recessed: #E6E2D8;
+  --v-dot: rgba(140, 134, 122, 0.34);
+  --v-rule: #DDD8CE;
+  --v-rule-strong: #2E2B38;
+
+  --v-ink: #222028;
+  --v-ink-2: #565261;
+  --v-ink-3: #6B6678;
+
+  --v-accent: #292994;
+  --v-accent-hover: #21217A;
+  --v-accent-active: #191961;
+  --v-accent-soft: #E7E6F0;
+  --v-accent-soft-hover: #DCDCEB;
+  --v-accent-soft-active: #CFCFE6;
+  --v-accent-ink: #FAF8F4;
+
+  --v-teal: #25837A;
+  --v-teal-text: #1D6E66;
+  --v-teal-soft: #DFEFED;
+  --v-teal-ink: #FAF8F4;
+
+  --v-orange: #B7561A;
+  --v-orange-text: #A84D15;
+  --v-orange-soft: #F4E5DC;
+  --v-orange-ink: #FAF8F4;
+
+  --v-err: #9C3D42;
+  --v-err-soft: #F4E4E5;
+  --v-info: #35597A;
+  --v-info-soft: #E4ECF3;
+  --v-bar-muted: #ACA69E;
+
+  --v-r-lg: 16px;
+  --v-r-md: 10px;
+  --v-r-sm: 6px;
+  --v-dot-step: 30px;
+
+  --v-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --v-dur-press: 70ms;
+  --v-dur-swift: 140ms;
+  --v-dur-release: 190ms;
+  --v-dur-settle: 220ms;
+  --v-dur-gentle: 300ms;
+
+  --v-font-sans: 'IBM Plex Sans', 'MiSans', 'Segoe UI Variable Text', 'Noto Sans SC', 'Microsoft YaHei UI', sans-serif;
+  --v-font-mono: 'CommitMonoWeb', 'CommitMono', 'MiSans', 'Noto Sans SC', 'Cascadia Mono', 'Consolas', monospace;
+  --v-font-wordmark: 'Georgia', 'Times New Roman', serif;
+
+  --v-shadow-accent-rest: 0 1px 2px rgba(34, 32, 40, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --v-shadow-accent-hover: 0 6px 14px -4px rgba(41, 41, 148, 0.34), 0 2px 4px -1px rgba(34, 32, 40, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --v-shadow-accent-active: 0 1px 1px rgba(34, 32, 40, 0.08), inset 0 2px 4px rgba(18, 18, 74, 0.28);
+  --v-shadow-soft-rest: 0 1px 2px rgba(34, 32, 40, 0.04);
+  --v-shadow-soft-hover: 0 5px 12px -4px rgba(41, 41, 148, 0.16), 0 1px 3px rgba(34, 32, 40, 0.06);
+  --v-shadow-soft-active: inset 0 1.5px 3px rgba(25, 25, 97, 0.14);
+  --v-shadow-neutral-hover: 0 4px 10px -3px rgba(34, 32, 40, 0.10), 0 1px 2px rgba(34, 32, 40, 0.05);
+  --v-shadow-neutral-active: inset 0 1.5px 3px rgba(34, 32, 40, 0.12);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --v-paper: #15141A;
+  --v-folio: #25222E;
+  --v-well: #1E1C25;
+  --v-well-hover: #282532;
+  --v-well-active: #312D3D;
+  --v-recessed: #1A1820;
+  --v-dot: rgba(131, 125, 144, 0.28);
+  --v-rule: #312E3C;
+  --v-rule-strong: #C9C3D4;
+
+  --v-ink: #EDEAE4;
+  --v-ink-2: #ABA6B6;
+  --v-ink-3: #9A94A8;
+
+  --v-accent: #9797F2;
+  --v-accent-hover: #A8A8F5;
+  --v-accent-active: #8383EE;
+  --v-accent-soft: #222136;
+  --v-accent-soft-hover: #2D2B47;
+  --v-accent-soft-active: #383659;
+  --v-accent-ink: #15141A;
+
+  --v-teal: #68D4CA;
+  --v-teal-text: #68D4CA;
+  --v-teal-soft: #192D2B;
+  --v-teal-ink: #15141A;
+
+  --v-orange: #EF9862;
+  --v-orange-text: #EF9862;
+  --v-orange-soft: #2E2119;
+  --v-orange-ink: #15141A;
+
+  --v-err: #E4858A;
+  --v-err-soft: #351F22;
+  --v-info: #7FB0DC;
+  --v-info-soft: #1D2834;
+  --v-bar-muted: #5B5668;
+
+  --v-shadow-accent-rest: 0 1px 2px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  --v-shadow-accent-hover: 0 6px 16px -4px rgba(151, 151, 242, 0.28), 0 2px 6px rgba(0, 0, 0, 0.36);
+  --v-shadow-accent-active: inset 0 2px 4px rgba(21, 20, 26, 0.38);
+  --v-shadow-soft-rest: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --v-shadow-soft-hover: 0 5px 14px -4px rgba(0, 0, 0, 0.45);
+  --v-shadow-soft-active: inset 0 1.5px 3px rgba(0, 0, 0, 0.38);
+  --v-shadow-neutral-hover: 0 4px 12px -3px rgba(0, 0, 0, 0.42);
+  --v-shadow-neutral-active: inset 0 1.5px 3px rgba(0, 0, 0, 0.38);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+}
+
+body.vespera-paper {
+  background-color: var(--v-paper);
+  background-image: radial-gradient(circle, var(--v-dot) 1.1px, transparent 1.1px);
+  background-size: var(--v-dot-step) var(--v-dot-step);
+  color: var(--v-ink);
+  font-family: var(--v-font-sans);
+  font-size: 15px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+.v-mono {
+  font-family: var(--v-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.v-kicker {
+  font-family: var(--v-font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--v-accent);
+}
+
+.v-wordmark {
+  font-family: var(--v-font-wordmark);
+  font-style: italic;
+  font-weight: 600;
+  letter-spacing: -0.04em;
+  color: var(--v-ink);
+}
+
+/* Borderless Soft Pebble Containers */
+.v-folio {
+  background-color: var(--v-folio);
+  border-radius: var(--v-r-lg);
+  border: none;
+}
+
+.v-well {
+  background-color: var(--v-well);
+  border-radius: var(--v-r-lg);
+  border: none;
+}
+
+.v-folio-md {
+  background-color: var(--v-folio);
+  border-radius: var(--v-r-md);
+  border: none;
+}
+
+.v-well-md {
+  background-color: var(--v-well);
+  border-radius: var(--v-r-md);
+  border: none;
+}
+
+.v-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: var(--v-r-sm);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+/* Callouts */
+.v-callout {
+  display: flex;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--v-r-md);
+  background-color: var(--v-well);
+}
+.v-callout::before {
+  content: "";
+  width: 4px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background-color: var(--v-ink-3);
+}
+.v-callout--insight { background-color: var(--v-accent-soft); }
+.v-callout--insight::before { background-color: var(--v-accent); }
+.v-callout--teal { background-color: var(--v-teal-soft); }
+.v-callout--teal::before { background-color: var(--v-teal); }
+.v-callout--warning { background-color: var(--v-orange-soft); }
+.v-callout--warning::before { background-color: var(--v-orange); }
+.v-callout--alert { background-color: var(--v-err-soft); }
+.v-callout--alert::before { background-color: var(--v-err); }
+
+/* Screen Dense Table (zero vertical rules) */
+.v-table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
+}
+.v-table-wrap:focus-visible {
+  outline: 2px solid var(--v-accent);
+  outline-offset: 2px;
+}
+
+.v-table-dense {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  font-size: 13.5px;
+}
+.v-table-dense thead tr {
+  border-top: 1.5px solid var(--v-rule-strong);
+  border-bottom: 1px solid var(--v-rule-strong);
+}
+.v-table-dense tbody tr {
+  border-bottom: 1px solid var(--v-rule);
+}
+.v-table-dense tbody tr:last-child {
+  border-bottom: 1.5px solid var(--v-rule-strong);
+}
+.v-table-dense th,
+.v-table-dense td {
+  padding: 9px 10px;
+  text-align: left;
+  border-left: none;
+  border-right: none;
+}
+.v-table-dense th {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--v-ink-2);
+  white-space: nowrap;
+}
+.v-table-dense th.num,
+.v-table-dense td.num {
+  text-align: right;
+  font-family: var(--v-font-mono);
+}
+
+/* Form Controls */
+.v-input,
+.v-select,
+.v-textarea {
+  width: 100%;
+  background-color: var(--v-paper);
+  color: var(--v-ink);
+  border: 1px solid var(--v-rule);
+  border-radius: var(--v-r-md);
+  padding: 8px 12px;
+  font-size: 13.5px;
+  font-family: inherit;
+  transition: border-color var(--v-dur-swift) var(--v-ease-out), box-shadow var(--v-dur-swift) var(--v-ease-out);
+}
+.v-input:focus-visible,
+.v-select:focus-visible,
+.v-textarea:focus-visible {
+  outline: none;
+  border-color: var(--v-accent);
+  box-shadow: 0 0 0 3px var(--v-accent-soft);
+}
+
+/* Interactive Buttons & Micro-Lift */
+.v-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 14px;
+  border-radius: var(--v-r-md);
+  border: none;
+  cursor: pointer;
+  font-family: var(--v-font-sans);
+  font-size: 13.5px;
+  font-weight: 500;
+  user-select: none;
+  white-space: nowrap;
+  transition: background-color var(--v-dur-release) ease, color var(--v-dur-release) ease, box-shadow var(--v-dur-release) ease;
+}
+.v-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.v-btn:focus-visible {
+  outline: 2px solid var(--v-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .v-btn {
+    transition: background-color var(--v-dur-release) ease, box-shadow var(--v-dur-release) var(--v-ease-out), transform var(--v-dur-release) var(--v-ease-out);
+  }
+  .v-card-lift {
+    transition: background-color var(--v-dur-release) ease, box-shadow var(--v-dur-release) var(--v-ease-out), transform var(--v-dur-release) var(--v-ease-out);
+  }
+  .v-card-lift:hover {
+    transform: translateY(-1px);
+    box-shadow: var(--v-shadow-soft-hover);
+  }
+}
+
+.v-btn--primary {
+  background-color: var(--v-accent);
+  color: var(--v-accent-ink);
+  box-shadow: var(--v-shadow-accent-rest);
+}
+@media (hover: hover) {
+  .v-btn--primary:not(:disabled):hover {
+    background-color: var(--v-accent-hover);
+    box-shadow: var(--v-shadow-accent-hover);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .v-btn--primary:not(:disabled):hover { transform: translateY(-1px); }
+  }
+}
+.v-btn--primary:not(:disabled):active {
+  background-color: var(--v-accent-active);
+  box-shadow: var(--v-shadow-accent-active);
+  transition-duration: var(--v-dur-press);
+}
+
+.v-btn--tonal {
+  background-color: var(--v-accent-soft);
+  color: var(--v-accent);
+  box-shadow: var(--v-shadow-soft-rest);
+}
+@media (hover: hover) {
+  .v-btn--tonal:not(:disabled):hover {
+    background-color: var(--v-accent-soft-hover);
+    box-shadow: var(--v-shadow-soft-hover);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .v-btn--tonal:not(:disabled):hover { transform: translateY(-1px); }
+  }
+}
+
+.v-btn--neutral {
+  background-color: var(--v-well);
+  color: var(--v-ink);
+  box-shadow: var(--v-shadow-soft-rest);
+}
+@media (hover: hover) {
+  .v-btn--neutral:not(:disabled):hover {
+    background-color: var(--v-well-hover);
+    box-shadow: var(--v-shadow-neutral-hover);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .v-btn--neutral:not(:disabled):hover { transform: translateY(-1px); }
+  }
+}
+
+.v-btn--warn {
+  background-color: var(--v-orange-soft);
+  color: var(--v-orange-text);
+  box-shadow: var(--v-shadow-soft-rest);
+}
+
+/* Native <dialog> Modal & Side Drawer */
+dialog.v-dialog {
+  margin: auto;
+  padding: 0;
+  border: none;
+  border-radius: var(--v-r-lg);
+  background-color: var(--v-folio);
+  color: var(--v-ink);
+  max-width: min(640px, calc(100vw - 24px));
+  width: 100%;
+  max-height: min(88vh, 840px);
+  box-shadow: 0 24px 48px -12px rgba(21, 20, 26, 0.34);
+  overscroll-behavior: contain;
+}
+dialog.v-dialog::backdrop {
+  background: rgba(21, 20, 26, 0.52);
+  backdrop-filter: blur(3px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.v-dialog[open] {
+    animation: v-dialog-enter var(--v-dur-settle) var(--v-ease-out);
+  }
+  .v-drawer-panel {
+    animation: v-drawer-slide var(--v-dur-gentle) var(--v-ease-out);
+  }
+  .v-fade-enter {
+    animation: v-fade-in var(--v-dur-settle) var(--v-ease-out);
+  }
+}
+
+@keyframes v-dialog-enter {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes v-drawer-slide {
+  from { opacity: 0; transform: translateX(20px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes v-fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}

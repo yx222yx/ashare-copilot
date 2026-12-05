@@ -20,11 +20,25 @@
 
 - [领域术语表 (CONTEXT)](./CONTEXT.md)
 - [仓库工程协作与 Vespera UI 规范 (AGENTS)](./AGENTS.md)
+- [MCP 接入指南 (Antigravity / Codex)](./docs/MCP_SETUP.md)
+- [自主实现与审阅条目 (REVIEW_ITEMS)](./docs/REVIEW_ITEMS.md)
 - [产品需求文档 (PRD)](./docs/PRD.md)
 - [系统架构与模块设计](./docs/ARCHITECTURE.md)
 - [架构与产品决策记录 (ADR)](./docs/adr/)
 - [分阶段实施路线图](./docs/ROADMAP.md)
 - [GitHub Issues 规格与切片看板](https://github.com/yx222yx/ashare-copilot/issues)
+
+## 快速启动 (Windows)
+
+1. 复制环境模板并填入你的 DeepSeek API Key（不填也能正常运行底座、回测与 MCP）：
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+2. 一键启动前后端：
+   ```powershell
+   .\scripts\start-dev.ps1
+   ```
+   浏览器访问 `http://127.0.0.1:5173`；Antigravity / Codex 连接 MCP 服务详见 [MCP 接入指南](./docs/MCP_SETUP.md)。
 
 ## 隐私与公开仓库安全约定
 

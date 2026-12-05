@@ -42,3 +42,7 @@ Records autonomous architectural, data-source, and UX decisions made during T01�
   - **Local REST Confirmation Boundary**: Local FastAPI `/lock` and `/remedy-plan` routes assume trusted localhost single-user access (no bearer token required), while MCP exposes only `submit_plan_draft`.
   - **ST & Partial Backtest Window Handling**: `BacktestRequest` remains manual/explicit on `is_st` (`False` default) and evaluates available cached bars; automatic historical ST status lookup and unfinished-session filtering can be added in a future refinement if needed.
 
+## T07–T09 — Vespera Web UI & Windows Path Workaround (#8, #9, #10)
+1. **Windows `&` Path Workaround**: Because the local workspace path contains `&` (`d:\codex&gemini\trade`), Windows `cmd.exe` `.bin/*.cmd` shims break when invoked by `npm`. `frontend/package.json` scripts and `scripts/start-dev.ps1` invoke `node ./node_modules/typescript/bin/tsc` and `node ./node_modules/vite/bin/vite.js` directly.
+2. **Vespera A-Share Chart Mapping**: Applied Vespera v1.1.4 tokens strictly (brick-red `#9C3D42`/`#E4858A` up candles, teal `#25837A`/`#68D4CA` down candles, Blue Hour `#292994`/`#9797F2` buy zones/primary actions, Signal Orange `#B7561A`/`#EF9862` stop-loss/deviations/warnings), with Antigravity-crafted dialog/drawer/card transitions honoring `prefers-reduced-motion`.
+
