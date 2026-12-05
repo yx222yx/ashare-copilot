@@ -87,7 +87,11 @@ def test_left_side_trial_rejects_oversized_first_tranche_and_accepts_one_third(d
     assert service.lock_plan(draft.id).locked_at is not None
 
 
-def test_simultaneous_locks_cannot_both_spend_remaining_track_quota(tmp_path):
+@pytest.mark.parametrize(("symbols", "ratio", "conflict"), [
+    (("000001", "000002"), 0.15, "Track B quota exceeded"),
+    (("000001", "000001"), 0.1, "A live Trade Plan already exists for this symbol; use revise to replace it"),
+])
+def test_simultaneous_locks_enforce_quota_and_one_live_plan(tmp_path, symbols, ratio, conflict):
     from app.guardrails.schemas import DraftInput
     from app.guardrails.service import GuardrailConflict, GuardrailService
 
@@ -99,7 +103,8 @@ def test_simultaneous_locks_cannot_both_spend_remaining_track_quota(tmp_path):
             start.wait()
             try:
                 return GuardrailService(session).lock_plan(plan_id).status
-            except GuardrailConflict:
+            except GuardrailConflict as error:
+                assert str(error) == conflict
                 return "BLOCKED"
 
     try:
@@ -107,8 +112,8 @@ def test_simultaneous_locks_cannot_both_spend_remaining_track_quota(tmp_path):
         with Session(engine) as session:
             service = GuardrailService(session)
             ids = [
-                service.create_or_update_draft(DraftInput(**draft_fields(symbol, "B"))).id
-                for symbol in ("000001", "000002")
+                service.create_or_update_draft(DraftInput(**draft_fields(symbol, "B", planned_position_ratio=ratio))).id
+                for symbol in symbols
             ]
         with ThreadPoolExecutor(max_workers=2) as pool:
             assert sorted(pool.map(lock, ids)) == ["BLOCKED", "LOCKED"]
@@ -117,16 +122,22 @@ def test_simultaneous_locks_cannot_both_spend_remaining_track_quota(tmp_path):
 
 
 @pytest.mark.parametrize(("overrides", "error"), [
+    ({"planned_position_ratio": 0, "first_tranche_ratio": 0}, "greater than 0"),
+    ({"first_tranche_ratio": 0.150002}, "at most the planned position ratio"),
+    ({"first_tranche_ratio": 0.15}, None),
+    ({"first_tranche_ratio": 0.1500005}, None),
     ({"stop_loss_price": None, "logic_stop_text": "  "}, "stop-loss"),
     ({"core_exit_rule_text": "  "}, "core exit rule"),
     ({"relief_exit_ratio": 0}, "Two-Stage Exit"),
     ({"relief_exit_ratio": -0.1}, "Two-Stage Exit"),
     ({"relief_exit_ratio": 0.3501}, "Two-Stage Exit"),
     ({"relief_exit_ratio": 0.35}, None),
+    ({"relief_exit_ratio": None}, "must both be set or both omitted"),
+    ({"relief_exit_price": None}, "must both be set or both omitted"),
     ({"relief_exit_ratio": None, "relief_exit_price": None}, None),
     ({"stop_loss_price": None, "logic_stop_text": "Thesis no longer holds"}, None),
 ])
-def test_plan_lock_validates_stop_and_two_stage_exit(db, overrides, error):
+def test_plan_lock_validates_position_and_exit_rules(db, overrides, error):
     from app.guardrails.schemas import DraftInput
     from app.guardrails.service import GuardrailService, GuardrailValidationError
 
@@ -141,7 +152,7 @@ def test_plan_lock_validates_stop_and_two_stage_exit(db, overrides, error):
 
 
 def test_mid_holding_track_switch_checks_quota_and_preserves_deviation(db):
-    from app.guardrails.models import PlanDeviation
+    from app.guardrails.models import PlanDeviation, TradePlan
     from app.guardrails.schemas import DraftInput, WatchlistInput
     from app.guardrails.service import GuardrailConflict, GuardrailService, GuardrailValidationError
 
@@ -151,13 +162,13 @@ def test_mid_holding_track_switch_checks_quota_and_preserves_deviation(db):
     with pytest.raises(GuardrailConflict, match="switch"):
         service.upsert_watchlist(item.model_copy(update={"track": "A"}))
     held = service.create_or_update_draft(DraftInput(**draft_fields(track="B")))
-    second = service.create_or_update_draft(DraftInput(**draft_fields(
-        track="B", planned_position_ratio=0.1,
-    )))
     service.lock_plan(held.id)
-    service.lock_plan(second.id)
+    # A second live plan could already exist in databases written before Ticket #16.
+    second = TradePlan(status="LOCKED", **draft_fields(track="B", planned_position_ratio=0.1))
+    db.add(second)
     held.status = "ACTIVE"
     db.commit()
+    assert service.list_plans(symbol=item.symbol) == service.live_plans(item.symbol) == [held, second]
 
     blocker = service.create_or_update_draft(DraftInput(**draft_fields(
         "000002", planned_position_ratio=0.6,
@@ -330,6 +341,158 @@ def guardrails_api(db):
     app.include_router(ledger_router)
     with TestClient(app) as client:
         yield client
+
+
+@pytest.mark.parametrize("status", ["LOCKED", "ACTIVE"])
+def test_lock_rejects_second_live_plan_and_revision_preserves_lifecycle(db, guardrails_api, status):
+    from app.guardrails.models import PlanRevision, TradePlan
+
+    client = guardrails_api
+    fields = draft_fields(track="B")
+    live = client.post("/api/plans/draft", json=fields).json()
+    live_path = f"/api/plans/{live['id']}"
+    locked = client.post(f"{live_path}/lock").json()
+    peak = None
+    if status == "ACTIVE":
+        bought = client.post("/api/ledger/executions", json={
+            "symbol": fields["symbol"], "side": "BUY", "price": 10, "quantity": 100,
+            "executed_at": locked["locked_at"],
+        })
+        assert bought.json()["holding"]["plan_id"] == live["id"]
+        peak = 13.25
+        db.get(TradePlan, live["id"]).peak_price_seen = peak
+        db.commit()
+
+    other = client.post("/api/plans/draft", json=draft_fields(
+        "000002", "B", planned_position_ratio=0.05,
+    )).json()
+    assert client.post(f"/api/plans/{other['id']}/lock").is_success
+    replacement = {**fields, "planned_position_ratio": 0.200001, "stop_loss_price": 8.5}
+    draft = client.post("/api/plans/draft", json=replacement).json()
+    duplicate = client.post(f"/api/plans/{draft['id']}/lock")
+    assert duplicate.status_code == 409
+    assert duplicate.json()["detail"] == "A live Trade Plan already exists for this symbol; use revise to replace it"
+
+    revision = {"draft_id": draft["id"], "reason": "Tighten the stop-loss"}
+    rejected = client.post(f"{live_path}/revise", json=revision)
+    assert rejected.status_code == 409
+    assert rejected.json()["detail"] == "Track B quota exceeded"
+    plans = client.get("/api/plans", params={"symbol": fields["symbol"]}).json()
+    assert [(row["id"], row["status"]) for row in plans] == [(live["id"], status), (draft["id"], "DRAFT")]
+    assert db.get(PlanRevision, live["id"]) is None
+    db.rollback()
+
+    assert client.post("/api/plans/draft", json={
+        **replacement, "id": draft["id"], "planned_position_ratio": 0.20,
+    }).is_success
+    response = client.post(f"{live_path}/revise", json=revision)
+    assert response.status_code == 200, response.text
+    promoted = response.json()
+    assert (promoted["id"], promoted["status"], promoted["peak_price_seen"]) == (draft["id"], status, peak)
+    assert promoted["locked_at"] >= locked["locked_at"]
+    assert promoted["stop_loss_price"] == 8.5
+    current, closed = client.get("/api/plans", params={"symbol": fields["symbol"]}).json()
+    assert current == promoted
+    assert (closed["id"], closed["status"], closed["stop_loss_price"], closed["locked_at"]) == (
+        live["id"], "CLOSED", locked["stop_loss_price"], locked["locked_at"],
+    )
+    audit = db.get(PlanRevision, live["id"])
+    assert (audit.replacement_plan_id, audit.reason) == (draft["id"], revision["reason"])
+
+
+def test_revise_rejects_invalid_targets_and_drafts(guardrails_api):
+    client = guardrails_api
+    live = client.post("/api/plans/draft", json=draft_fields()).json()
+    path = f"/api/plans/{live['id']}"
+    draft = client.post("/api/plans/draft", json=draft_fields(relief_exit_ratio=None)).json()
+    assert client.post(f"{path}/revise", json={"draft_id": draft["id"]}).status_code == 409
+    assert client.post(f"{path}/lock").status_code == 200
+
+    other_symbol = client.post("/api/plans/draft", json=draft_fields("000002")).json()
+    other_track = client.post("/api/plans/draft", json=draft_fields(track="B")).json()
+    for draft_id, code, detail in (
+        (live["id"], 409, "The replacement must be a Strategy Draft"),
+        (other_symbol["id"], 409, "Strategy Draft symbol does not match the live Trade Plan"),
+        (other_track["id"], 409, "Use the explicit track switch to change the symbol's track"),
+        (draft["id"], 422, "Two-Stage Exit relief price and ratio must both be set or both omitted"),
+        (999, 404, "Trade Plan not found"),
+    ):
+        response = client.post(f"{path}/revise", json={"draft_id": draft_id})
+        assert (response.status_code, response.json()["detail"]) == (code, detail)
+    assert client.post(f"{path}/revise", json={"draft_id": 0}).status_code == 422
+    assert client.post("/api/plans/999/revise", json={"draft_id": draft["id"]}).status_code == 404
+    assert [row["status"] for row in client.get("/api/plans").json()] == ["LOCKED", "DRAFT", "DRAFT", "DRAFT"]
+
+
+def test_draft_can_be_edited_and_deleted_but_symbol_cannot_change(guardrails_api):
+    client = guardrails_api
+    fields = draft_fields()
+    draft = client.post("/api/plans/draft", json=fields).json()
+    path = f"/api/plans/{draft['id']}"
+    locked = client.post("/api/plans/draft", json=fields).json()
+    assert client.post(f"/api/plans/{locked['id']}/lock").status_code == 200
+    response = client.post("/api/plans/draft", json={**fields, "id": draft["id"], "symbol": "000002"})
+    assert (response.status_code, response.json()["detail"]) == (409, "Strategy Draft symbol cannot be changed")
+    updated = client.post("/api/plans/draft", json={**fields, "id": draft["id"], "thesis": "Revised thesis"})
+    assert updated.status_code == 200
+    assert (updated.json()["symbol"], updated.json()["thesis"]) == (fields["symbol"], "Revised thesis")
+    assert client.delete(f"/api/plans/{locked['id']}").status_code == 409
+    deleted = client.delete(path)
+    assert (deleted.status_code, deleted.content) == (204, b"")
+    assert client.delete(path).status_code == 404
+    assert [row["id"] for row in client.get("/api/plans").json()] == [locked["id"]]
+
+
+@pytest.mark.parametrize("status", ["LOCKED", "ACTIVE"])
+def test_close_plan_requires_force_when_holding_would_lose_coverage(guardrails_api, status):
+    client = guardrails_api
+    trade = {"symbol": "000001", "side": "BUY", "price": 10, "quantity": 100}
+    if status == "LOCKED":
+        assert client.post("/api/ledger/executions", json=trade).is_success
+    draft = client.post("/api/plans/draft", json=draft_fields()).json()
+    path = f"/api/plans/{draft['id']}"
+    locked = client.post(f"{path}/lock").json()
+    if status == "ACTIVE":
+        assert client.post("/api/ledger/executions", json={**trade, "executed_at": locked["locked_at"]}).is_success
+
+    for suffix in ("", "?force=false"):
+        blocked = client.post(f"{path}/close{suffix}")
+        assert blocked.status_code == 409
+        assert blocked.json()["detail"] == (
+            "Open holding exists for this symbol; confirm force=true to close the live Trade Plan without coverage"
+        )
+    assert client.get("/api/plans").json()[0]["status"] == status
+    closed = client.post(f"{path}/close?force=true")
+    assert closed.status_code == 200
+    assert closed.json()["status"] == "CLOSED"
+    holding, = client.get("/api/ledger/summary").json()["tracks"]["A"]["holdings"]
+    assert (holding["shares"], holding["needs_remedy_plan"]) == (100, True)
+
+
+def test_legacy_duplicate_plans_keep_authoritative_order_and_can_be_closed(db, guardrails_api):
+    from app.guardrails.models import TradePlan
+    from app.guardrails.service import GuardrailService
+
+    client = guardrails_api
+    fields = draft_fields()
+    active = TradePlan(status="ACTIVE", **fields)
+    locked = TradePlan(status="LOCKED", **fields)
+    draft = TradePlan(status="DRAFT", **fields)
+    closed = TradePlan(status="CLOSED", **fields)
+    expired = TradePlan(status="EXPIRED", **fields)
+    db.add_all([active, locked, draft, closed, expired])
+    db.commit()
+    assert GuardrailService(db).live_plans(fields["symbol"]) == [active, locked]
+    assert [plan["id"] for plan in client.get("/api/plans").json()] == [
+        active.id, locked.id, draft.id, expired.id, closed.id,
+    ]
+    assert client.get("/api/guardrails/guidance/000001").json()["plan_id"] == active.id
+    bought = client.post("/api/ledger/executions", json={
+        "symbol": fields["symbol"], "side": "BUY", "price": 10, "quantity": 100,
+    })
+    assert bought.json()["holding"]["plan_id"] == active.id
+    assert client.post(f"/api/plans/{locked.id}/close").status_code == 200
+    assert client.post(f"/api/plans/{active.id}/close").status_code == 409
 
 
 def test_settings_and_watchlist_api(guardrails_api):

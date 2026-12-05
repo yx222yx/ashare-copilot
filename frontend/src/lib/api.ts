@@ -1,6 +1,7 @@
 import type {
   AlertRead,
   AnalysisRead,
+  BacktestBatchDeleteResponse,
   BacktestRequest,
   BacktestResultResponse,
   BriefRead,
@@ -20,10 +21,12 @@ import type {
   ImportBatch,
   ImportResult,
   LedgerSummary,
+  MarketCacheMeta,
   MarketOverview,
   NewsItem,
   PlanRead,
   QuickAssistResponse,
+  RemedyPlanResponse,
   ReviewCreate,
   ReviewGenerateRequest,
   ReviewGenerateResponse,
@@ -50,7 +53,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function requestWithMeta<T>(path: string, init?: RequestInit): Promise<MarketCacheMeta<T>> {
   const res = await fetch(path, {
     ...init,
     headers: {
@@ -71,8 +74,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(res.status, message);
   }
-  if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
+  const cacheStatus = res.headers.get("X-Market-Cache");
+  if (res.status === 204) return { data: undefined as T, cacheStatus };
+  return { data: (await res.json()) as T, cacheStatus };
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const { data } = await requestWithMeta<T>(path, init);
+  return data;
 }
 
 export const api = {
@@ -111,8 +120,12 @@ export const api = {
 
   getBars: (symbol: string, days = 180, refresh = false) =>
     request<DailyBar[]>(`/api/stocks/${symbol}/bars?days=${days}&refresh=${refresh}`),
+  getBarsWithMeta: (symbol: string, days = 180, refresh = false) =>
+    requestWithMeta<DailyBar[]>(`/api/stocks/${symbol}/bars?days=${days}&refresh=${refresh}`),
   getQuote: (symbol: string, refresh = false) =>
     request<StockQuote>(`/api/stocks/${symbol}/quote?refresh=${refresh}`),
+  getQuoteWithMeta: (symbol: string, refresh = false) =>
+    requestWithMeta<StockQuote>(`/api/stocks/${symbol}/quote?refresh=${refresh}`),
   getFinancials: (symbol: string, refresh = false) =>
     request<FinancialSummary[]>(`/api/stocks/${symbol}/financials?refresh=${refresh}`),
 
@@ -140,10 +153,17 @@ export const api = {
   },
   saveDraft: (input: DraftInput) =>
     request<PlanRead>("/api/plans/draft", { method: "POST", body: JSON.stringify(input) }),
+  deleteDraft: (planId: number) =>
+    request<void>(`/api/plans/${planId}`, { method: "DELETE" }),
   lockPlan: (planId: number) =>
     request<PlanRead>(`/api/plans/${planId}/lock`, { method: "POST" }),
-  closePlan: (planId: number) =>
-    request<PlanRead>(`/api/plans/${planId}/close`, { method: "POST" }),
+  revisePlan: (livePlanId: number, draftId: number, reason = "") =>
+    request<PlanRead>(`/api/plans/${livePlanId}/revise`, {
+      method: "POST",
+      body: JSON.stringify({ draft_id: draftId, reason }),
+    }),
+  closePlan: (planId: number, force = false) =>
+    request<PlanRead>(`/api/plans/${planId}/close${force ? "?force=true" : ""}`, { method: "POST" }),
   switchTrack: (symbol: string, to_track: Track, reason: string) =>
     request<DeviationRead>(`/api/plans/${symbol}/switch-track`, {
       method: "POST",
@@ -164,11 +184,18 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  listBacktests: (symbol?: string, limit = 15) => {
+  listBacktests: (symbol?: string, limit = 50) => {
     const q = new URLSearchParams({ limit: String(limit) });
     if (symbol) q.set("symbol", symbol);
     return request<BacktestResultResponse[]>(`/api/backtests/?${q.toString()}`);
   },
+  deleteBacktest: (runId: number) =>
+    request<void>(`/api/backtests/${runId}`, { method: "DELETE" }),
+  batchDeleteBacktests: (symbol: string, ids: number[]) =>
+    request<BacktestBatchDeleteResponse>("/api/backtests/batch-delete", {
+      method: "POST",
+      body: JSON.stringify({ symbol, ids }),
+    }),
 
   getCatalystOverview: (refresh = false) =>
     request<CatalystOverview>(`/api/catalysts/overview?refresh=${refresh}`),
@@ -250,7 +277,7 @@ export const api = {
     stop_loss_price?: number | null;
     logic_stop_text?: string;
     core_exit_rule_text: string;
-  }) => request<PlanRead>("/api/ledger/remedy-plan", { method: "POST", body: JSON.stringify(body) }),
+  }) => request<RemedyPlanResponse>("/api/ledger/remedy-plan", { method: "POST", body: JSON.stringify(body) }),
 
   listReviews: (params?: {
     start_date?: string;

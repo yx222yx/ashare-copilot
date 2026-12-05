@@ -2,13 +2,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from decimal import Decimal
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import case, delete, select, update
 from sqlalchemy.orm import Session
 
 from app.config import settings as defaults
 from app.guardrails.models import (
-    LIVE_STATUSES, AlertEvent, PlanDeviation, PlanDeviationCorrection, PlanStatus, PortfolioSettings, Stage, Track,
-    TradePlan, WatchlistItem, utc_now,
+    LIVE_STATUSES, AlertEvent, PlanDeviation, PlanDeviationCorrection, PlanRevision, PlanStatus, PortfolioSettings,
+    Stage, Track, TradePlan, WatchlistItem, utc_now,
 )
 from app.guardrails.schemas import DraftInput, SettingsUpdate, WatchlistInput, WatchlistUpdate
 
@@ -92,10 +92,15 @@ class GuardrailService:
             raise GuardrailNotFound("Trade Plan not found")
         return plan
 
-    def _check_quota(self, track: Track, additional: list[float], cap: float) -> None:
-        ratios = self.db.scalars(select(TradePlan.planned_position_ratio).where(
+    def _check_quota(
+        self, track: Track, additional: list[float], cap: float, exclude_plan_ids: set[int] | None = None,
+    ) -> None:
+        query = select(TradePlan.planned_position_ratio).where(
             TradePlan.track == track, TradePlan.status.in_(LIVE_STATUSES),
-        ))
+        )
+        if exclude_plan_ids:
+            query = query.where(TradePlan.id.not_in(exclude_plan_ids))
+        ratios = self.db.scalars(query)
         # Sum the stored decimal ratios without binary floating-point boundary errors.
         allocated = sum(Decimal(str(ratio)) for ratio in [*ratios, *additional])
         if allocated > Decimal(str(cap)):
@@ -167,7 +172,8 @@ class GuardrailService:
     def list_plans(
         self, symbol: str | None = None, status: PlanStatus | None = None, track: Track | None = None,
     ) -> list[TradePlan]:
-        query = select(TradePlan).order_by(TradePlan.id.desc())
+        status_order = case({"ACTIVE": 0, "LOCKED": 1, "DRAFT": 2}, value=TradePlan.status, else_=3)
+        query = select(TradePlan).order_by(status_order, TradePlan.id.desc())
         if symbol is not None:
             query = query.where(TradePlan.symbol == symbol)
         if status is not None:
@@ -186,15 +192,26 @@ class GuardrailService:
                 plan = self._plan(draft.id)
                 if plan.status != "DRAFT":
                     raise GuardrailConflict("Only a Strategy Draft can be edited")
+                if plan.symbol != draft.symbol:
+                    raise GuardrailConflict("Strategy Draft symbol cannot be changed")
                 for key, value in fields.items():
                     setattr(plan, key, value)
         return plan
+
+    def delete_draft(self, plan_id: int) -> None:
+        with guardrail_write(self.db):
+            plan = self._plan(plan_id)
+            if plan.status != "DRAFT":
+                raise GuardrailConflict("Only a Strategy Draft can be deleted")
+            self.db.delete(plan)
 
     def lock_plan(self, plan_id: int) -> TradePlan:
         with guardrail_write(self.db):
             plan = self._plan(plan_id)
             if plan.status != "DRAFT":
                 raise GuardrailConflict("Only a Strategy Draft can be locked")
+            if self.live_plans(plan.symbol):
+                raise GuardrailConflict("A live Trade Plan already exists for this symbol; use revise to replace it")
             self._validate_for_lock(plan)
             self._require_same_track(plan.symbol, plan.track, self._watchlist_item(plan.symbol))
             self._check_quota(plan.track, [plan.planned_position_ratio], self.track_cap(plan.track))
@@ -202,13 +219,48 @@ class GuardrailService:
             plan.locked_at = utc_now()
         return plan
 
+    def revise_plan(self, live_plan_id: int, draft_id: int, reason: str = "") -> TradePlan:
+        with guardrail_write(self.db):
+            live_plan = self._plan(live_plan_id)
+            if live_plan.status not in LIVE_STATUSES:
+                raise GuardrailConflict("Only a live Trade Plan can be revised")
+            draft = self._plan(draft_id)
+            if draft.status != "DRAFT":
+                raise GuardrailConflict("The replacement must be a Strategy Draft")
+            if draft.symbol != live_plan.symbol:
+                raise GuardrailConflict("Strategy Draft symbol does not match the live Trade Plan")
+            if draft.track != live_plan.track:
+                raise GuardrailConflict("Use the explicit track switch to change the symbol's track")
+            self._validate_for_lock(draft)
+            self._check_quota(
+                draft.track, [draft.planned_position_ratio], self.track_cap(draft.track),
+                exclude_plan_ids={live_plan.id},
+            )
+            draft.status = live_plan.status
+            if draft.status == "ACTIVE":
+                draft.peak_price_seen = live_plan.peak_price_seen
+            live_plan.status = "CLOSED"
+            draft.locked_at = utc_now()
+            self.db.add(PlanRevision(replaced_plan_id=live_plan.id, replacement_plan_id=draft.id, reason=reason))
+        return draft
+
     def track_cap(self, track: Track) -> float:
         settings = self._settings()
         return settings.track_a_max_ratio if track == "A" else settings.track_b_max_ratio
 
-    def close_plan(self, plan_id: int) -> TradePlan:
+    def close_plan(self, plan_id: int, force: bool = False) -> TradePlan:
+        from app.ledger.service import LedgerService
+
         with guardrail_write(self.db):
             plan = self._plan(plan_id)
+            if (
+                plan.status in LIVE_STATUSES and not force
+                and LedgerService(self.db).open_track(plan.symbol) is not None
+                and not any(other.id != plan.id for other in self.live_plans(plan.symbol))
+            ):
+                raise GuardrailConflict(
+                    "Open holding exists for this symbol; confirm force=true to close the live Trade Plan without coverage"
+                )
             plan.status = "CLOSED"
         return plan
 
@@ -266,11 +318,17 @@ class GuardrailService:
 
     @staticmethod
     def _validate_for_lock(plan: TradePlan) -> None:
+        if plan.planned_position_ratio <= 0:
+            raise GuardrailValidationError("Planned position ratio must be greater than 0")
+        if plan.first_tranche_ratio > plan.planned_position_ratio + 1e-6:
+            raise GuardrailValidationError("First tranche ratio must be at most the planned position ratio")
         if plan.stop_loss_price is None and not plan.logic_stop_text.strip():
             raise GuardrailValidationError("A stop-loss price or logic stop text is required")
         if not plan.core_exit_rule_text.strip():
             raise GuardrailValidationError("A core exit rule is required")
         if plan.is_left_trial and plan.first_tranche_ratio > plan.planned_position_ratio / 3 + 1e-6:
             raise GuardrailValidationError("Left-Side Trial first tranche must be at most 1/3 of the planned position")
+        if (plan.relief_exit_price is None) != (plan.relief_exit_ratio is None):
+            raise GuardrailValidationError("Two-Stage Exit relief price and ratio must both be set or both omitted")
         if plan.relief_exit_ratio is not None and not 0 < plan.relief_exit_ratio <= 0.35:
             raise GuardrailValidationError("Two-Stage Exit relief ratio must be greater than 0 and at most 0.35")

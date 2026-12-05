@@ -9,8 +9,8 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.guardrails.models import (
-    LIVE_STATUSES, DeviationType, PlanDeviation, PlanDeviationCorrection, PortfolioSettings, Track, TradePlan,
-    WatchlistItem, utc_now,
+    LIVE_STATUSES, DeviationType, PlanDeviation, PlanDeviationCorrection, PlanRevision, PortfolioSettings, Track,
+    TradePlan, WatchlistItem, utc_now,
 )
 from app.guardrails.schemas import DeviationRead, PlanRead, as_utc
 from app.guardrails.service import (
@@ -277,20 +277,25 @@ class LedgerService:
     def _sync_plan_statuses(
         self, symbol: str, positions: dict[tuple[str, Track], Position], plan_ids: set[int],
     ) -> None:
+        live_plan = self._live_plan(symbol)
         plans = self.db.scalars(select(TradePlan).where(
             TradePlan.symbol == symbol, or_(TradePlan.id.in_(plan_ids), TradePlan.status == "ACTIVE"),
-        )).all()
+            TradePlan.id.not_in(select(PlanRevision.replaced_plan_id)),
+        ).order_by(TradePlan.id.desc())).all()
         for plan in plans:
             shares = positions.get((symbol, plan.track), Position()).shares
             if shares and plan.status not in ("LOCKED", "CLOSED"):
                 continue
             if not shares and plan.status != "ACTIVE":
                 continue
+            if plan.status == "CLOSED" and live_plan is not None:
+                continue
             has_buy = self.db.scalar(select(select(TradeExecution.id).where(
                 TradeExecution.plan_id == plan.id, TradeExecution.side == "BUY", TradeExecution.deleted_at.is_(None),
             ).exists()))
             if shares and (plan.status == "CLOSED" or has_buy):
                 plan.status = "ACTIVE"
+                live_plan = plan
             elif not shares:
                 plan.status = "CLOSED" if has_buy or plan.is_remedy else "LOCKED"
 
@@ -348,6 +353,8 @@ class LedgerService:
                     cost = position.cost or _buy_cost(row)
                     plan = self._live_plan(row.symbol, track)
                     if plan is None:
+                        if position.shares and self._live_plan(row.symbol) is not None:
+                            raise GuardrailConflict("Use the explicit track switch to change the symbol's track")
                         plan = self._initialize_holding_plan(
                             row, track, cost, open_shares=position.shares,
                             stop_loss_price=data.init_stop_loss_price, logic_stop_text=data.init_logic_stop_text,
@@ -431,15 +438,17 @@ class LedgerService:
             position = self._position(data.symbol, track)
             if not position.shares:
                 raise GuardrailConflict("A Remedy Plan requires an open holding")
-            active_plan = self._live_plan(data.symbol)
-            if active_plan is not None and active_plan.status == "ACTIVE":
-                if active_plan.track != track or _has_stop_loss(active_plan):
+            live_plan = self._live_plan(data.symbol)
+            if live_plan is not None and live_plan.track != track:
+                raise GuardrailConflict("Use the explicit track switch to change the symbol's track")
+            if live_plan is not None and live_plan.status == "ACTIVE":
+                if _has_stop_loss(live_plan):
                     raise GuardrailConflict("An Active Trade Plan already exists for this symbol")
-                active_plan.stop_loss_price = data.stop_loss_price
-                active_plan.logic_stop_text = data.logic_stop_text.strip()
-                active_plan.core_exit_rule_text = data.core_exit_rule_text
+                live_plan.stop_loss_price = data.stop_loss_price
+                live_plan.logic_stop_text = data.logic_stop_text.strip()
+                live_plan.core_exit_rule_text = data.core_exit_rule_text
                 self.db.flush()
-                return {"plan": PlanRead.model_validate(active_plan), "holding": self._holding(data.symbol, track, position)}
+                return {"plan": PlanRead.model_validate(live_plan), "holding": self._holding(data.symbol, track, position)}
             plan = TradePlan(
                 **data.model_dump(exclude={"track"}), name=position.name, track=track,
                 status="ACTIVE", is_remedy=True, locked_at=utc_now(),
@@ -447,6 +456,12 @@ class LedgerService:
             )
             self.db.add(plan)
             self.db.flush()
+            if live_plan is not None:
+                live_plan.status = "CLOSED"
+                self.db.add(PlanRevision(
+                    replaced_plan_id=live_plan.id, replacement_plan_id=plan.id,
+                    reason="Remedy Plan created for an open holding",
+                ))
             ratios = self.db.scalars(select(TradePlan.planned_position_ratio).where(
                 TradePlan.track == track, TradePlan.status == "ACTIVE",
             ))
@@ -558,7 +573,14 @@ class LedgerService:
         has_exit = False
         executions = self.db.scalars(select(TradeExecution).where(
             TradeExecution.plan_id == plan.id, TradeExecution.deleted_at.is_(None),
-        ).order_by(TradeExecution.executed_at, TradeExecution.id))
+        ).order_by(TradeExecution.executed_at, TradeExecution.id)).all()
+        if executions and self.db.scalar(select(select(PlanRevision.replaced_plan_id).where(
+            PlanRevision.replacement_plan_id == plan.id,
+        ).exists())):
+            # The replacement monitors the carried shares while earlier fills retain their original plan IDs.
+            first = executions[0]
+            positions = self._positions(row.symbol, before=first)
+            initial_bought_shares = positions.get((row.symbol, first.track or "A"), Position()).shares
         for execution in executions:
             if execution.side == "BUY":
                 if not has_exit:
@@ -629,7 +651,7 @@ class LedgerService:
                 self.db.add(item)
             if item.track == current_track and after.shares:
                 item.stage = "HOLDING"
-            if live_plan is None and data.legacy_holding:
+            if live_plan is None and legacy_buy and (not after.shares or self._live_plan(row.symbol) is None):
                 live_plan = self._initialize_holding_plan(
                     row, current_track, _buy_cost(row), open_shares=after.shares, stop_loss_price=data.init_stop_loss_price,
                     logic_stop_text=data.init_logic_stop_text, core_exit_rule_text=data.init_core_exit_rule_text,

@@ -99,6 +99,14 @@ class TradePlan(Timestamped, Base):
     locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class PlanRevision(Base):
+    __tablename__ = "plan_revisions"
+
+    replaced_plan_id: Mapped[int] = mapped_column(ForeignKey("trade_plans.id"), primary_key=True)
+    replacement_plan_id: Mapped[int] = mapped_column(ForeignKey("trade_plans.id"), unique=True)
+    reason: Mapped[str]
+
+
 class PlanDeviation(Base):
     __tablename__ = "plan_deviations"
 

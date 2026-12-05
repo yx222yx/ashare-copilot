@@ -1,10 +1,12 @@
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
+from time import time
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import inspect, update
+from sqlalchemy import insert, inspect, update
 from sqlalchemy.engine import URL
 
 from app.db.base import make_engine
@@ -17,6 +19,12 @@ from app.providers.base import (
 
 NOW = datetime(2026, 11, 30, 8, 0, tzinfo=UTC)
 SYMBOL = "000001"
+EXTENDED_QUOTE = {
+    "open": 12.09, "high": 12.20, "low": 11.92, "amount": 1_849_950_000,
+    "turnover_rate": 0.79, "volume_ratio": 1.07, "amplitude": 2.31, "pe": 5.44, "pb": 0.50,
+    "float_market_cap": 236_555_000_000, "total_market_cap": 236_558_000_000,
+    "limit_up": 13.31, "limit_down": 10.89,
+}
 
 
 class StubMarketDataProvider(MarketDataProvider):
@@ -149,9 +157,10 @@ def test_health_startup_and_cors(market_api):
 ])
 def test_cache_hit_refresh_and_stale_across_routes(market_api, route, operation, params):
     client, provider, _ = market_api
-    first = client.get(route, params=params)
+    first = client.get(route, params=params, headers={"Origin": "http://localhost:5173"})
     assert first.status_code == 200
     assert first.headers["X-Market-Cache"] == "MISS"
+    assert first.headers["access-control-expose-headers"] == "X-Market-Cache"
     assert provider.calls[operation] == 1
 
     hit = client.get(route, params=params)
@@ -335,6 +344,75 @@ def test_http_adapter_retries_transient_error_and_normalizes_quote(monkeypatch, 
     assert quote.volume == volume
     assert quote.as_of.astimezone(UTC).hour == 8
     assert sleeps == [0.25, 0.5]
+
+
+def tencent_quote_response(row_length=50, unavailable=False):
+    fields = [""] * 50
+    fields[1], fields[3], fields[4], fields[6] = "Test Stock", "12.19", "12.10", "1533255"
+    fields[30], fields[32] = "20261204161500", "0.74"
+    extended = {
+        5: "12.09", 33: "12.20", 34: "11.92", 37: "184995", 38: "0.79", 39: "5.44",
+        43: "2.31", 44: "2365.55", 45: "2365.58", 46: "0.50", 47: "13.31", 48: "10.89", 49: "1.07",
+    }
+    for index, value in extended.items():
+        fields[index] = value if not unavailable else ("", "--", "NaN", "invalid")[index % 4]
+    return httpx.Response(200, text=f'v_sz{SYMBOL}="{"~".join(fields[:row_length])}";')
+
+
+@pytest.mark.parametrize(("row_length", "unavailable", "expected"), [
+    (50, False, EXTENDED_QUOTE),
+    (31, False, dict.fromkeys(EXTENDED_QUOTE) | {"open": 12.09}),
+    (50, True, dict.fromkeys(EXTENDED_QUOTE)),
+])
+def test_tencent_quote_parses_extended_fields_and_tolerates_missing_values(row_length, unavailable, expected):
+    transport = httpx.MockTransport(lambda _: tencent_quote_response(row_length, unavailable))
+    with httpx.Client(transport=transport) as client:
+        quote = market_provider.PublicHttpMarketDataProvider(client).get_quote(SYMBOL)
+    assert quote.price == 12.19
+    assert quote.change_pct == (0.74 if row_length > 32 else None)
+    assert quote.model_dump(include=set(EXTENDED_QUOTE)) == pytest.approx(expected)
+
+
+def test_akshare_quote_uses_xueqiu_fields_and_native_cny_units():
+    quote_items = {
+        "名称": "Test Stock", "现价": 12.19, "时间": "2026-12-04 16:15:00", "今开": 12.09,
+        "最高": 12.20, "最低": 11.92, "成交额": 1_849_950_000, "周转率": 0.79, "振幅": 2.31,
+        "市盈率(TTM)": 5.44, "市净率": 0.50, "流通值": 236_555_000_000,
+        "资产净值/总市值": 236_558_000_000, "涨停": 13.31, "跌停": 10.89,
+    }
+    akshare = SimpleNamespace(stock_individual_spot_xq=lambda symbol: {
+        "item": quote_items.keys(), "value": quote_items.values(),
+    })
+    with httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail("Unexpected HTTP fallback"))) as client:
+        quote = market_provider.AkshareMarketDataProvider(client, akshare).get_quote(SYMBOL)
+    assert quote.source == "akshare:xueqiu"
+    assert quote.model_dump(include=set(EXTENDED_QUOTE)) == EXTENDED_QUOTE | {"volume_ratio": None}
+
+
+def test_legacy_and_extended_quote_json_round_trip_through_sqlite(market_api, monkeypatch):
+    client, provider, engine = market_api
+    route = f"/api/stocks/{SYMBOL}/quote"
+    legacy_quote = {"symbol": SYMBOL, "name": "Test Stock", "price": 12.10, "as_of": NOW.isoformat(), "source": "stub"}
+    with engine.begin() as connection:
+        connection.execute(insert(models.CachedStockQuote).values(scope=SYMBOL, fetched_at=time(), payload=legacy_quote))
+
+    legacy = client.get(route)
+    assert legacy.status_code == 200
+    assert legacy.headers["X-Market-Cache"] == "HIT"
+    assert {field: legacy.json()[field] for field in EXTENDED_QUOTE} == dict.fromkeys(EXTENDED_QUOTE)
+    assert not provider.calls
+
+    transport = httpx.MockTransport(lambda _: tencent_quote_response())
+    with httpx.Client(transport=transport) as http_client:
+        upstream = market_provider.PublicHttpMarketDataProvider(http_client)
+        monkeypatch.setattr(provider, "get_quote", upstream.get_quote)
+        fresh = client.get(route, params={"refresh": True})
+    cached = client.get(route)
+    assert fresh.status_code == cached.status_code == 200
+    assert fresh.headers["X-Market-Cache"] == "MISS"
+    assert cached.headers["X-Market-Cache"] == "HIT"
+    assert cached.json() == fresh.json()
+    assert {field: cached.json()[field] for field in EXTENDED_QUOTE} == pytest.approx(EXTENDED_QUOTE)
 
 
 def test_http_financial_summaries_page_within_public_endpoint_limit():

@@ -41,6 +41,14 @@ def _number(value) -> float | None:
     return number if math.isfinite(number) else None
 
 
+def _field(row: list[str], idx: int, multiplier: int = 1) -> float | None:
+    try:
+        value = _number(row[idx]) if 0 <= idx < len(row) else None
+    except ValueError:
+        return None
+    return _number(value * multiplier) if value is not None else None
+
+
 def _china_time(value: str) -> datetime:
     timestamp = datetime.fromisoformat(value.replace("/", "-"))
     return timestamp if timestamp.tzinfo else timestamp.replace(tzinfo=CHINA)
@@ -184,10 +192,15 @@ class PublicHttpMarketDataProvider(MarketDataProvider):
     def get_quote(self, symbol: str) -> StockQuote:
         code = _exchange(symbol) + symbol
         row = self._tencent_quotes((code,))[code]
+        volume = _field(row, 6, _tencent_stock_volume_multiplier(symbol))
         return StockQuote(
-            symbol=symbol, name=row[1], price=row[3], previous_close=_number(row[4]),
-            change_pct=_number(row[32]),
-            volume=int(float(row[6]) * _tencent_stock_volume_multiplier(symbol)) if row[6] else None,
+            symbol=symbol, name=row[1], price=row[3], previous_close=_field(row, 4),
+            change_pct=_field(row, 32), volume=int(volume) if volume is not None else None,
+            open=_field(row, 5), high=_field(row, 33), low=_field(row, 34),
+            amount=_field(row, 37, 10_000), turnover_rate=_field(row, 38), pe=_field(row, 39),
+            amplitude=_field(row, 43), float_market_cap=_field(row, 44, 100_000_000),
+            total_market_cap=_field(row, 45, 100_000_000), pb=_field(row, 46),
+            limit_up=_field(row, 47), limit_down=_field(row, 48), volume_ratio=_field(row, 49),
             as_of=datetime.strptime(row[30], "%Y%m%d%H%M%S").replace(tzinfo=CHINA),
             source="tencent",
         )
@@ -521,6 +534,12 @@ class AkshareMarketDataProvider(PublicHttpMarketDataProvider):
             return StockQuote(
                 symbol=symbol, name=row["名称"], price=row["现价"], previous_close=_number(row.get("昨收")),
                 change_pct=_number(row.get("涨幅")), volume=int(volume) if volume is not None else None,
+                open=_number(row.get("今开")), high=_number(row.get("最高")), low=_number(row.get("最低")),
+                amount=_number(row.get("成交额")), turnover_rate=_number(row.get("周转率")),
+                volume_ratio=_number(row.get("量比")), amplitude=_number(row.get("振幅")),
+                pe=_number(row.get("市盈率(TTM)")), pb=_number(row.get("市净率")),
+                float_market_cap=_number(row.get("流通值")), total_market_cap=_number(row.get("资产净值/总市值")),
+                limit_up=_number(row.get("涨停")), limit_down=_number(row.get("跌停")),
                 # The AKShare adapter formats the epoch in the local system timezone.
                 as_of=datetime.fromisoformat(row["时间"]).astimezone(UTC), source="akshare:xueqiu",
             )

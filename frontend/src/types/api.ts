@@ -201,8 +201,35 @@ export interface StockQuote {
   previous_close: number | null;
   change_pct: number | null;
   volume: number | null;
+  open?: number | null;
+  high?: number | null;
+  low?: number | null;
+  amount?: number | null;
+  turnover_rate?: number | null;
+  volume_ratio?: number | null;
+  amplitude?: number | null;
+  pe?: number | null;
+  pb?: number | null;
+  float_market_cap?: number | null;
+  total_market_cap?: number | null;
+  limit_up?: number | null;
+  limit_down?: number | null;
   as_of: string;
   source: string;
+}
+
+export interface MarketCacheMeta<T> {
+  data: T;
+  cacheStatus: string | null;
+}
+
+export interface BacktestBatchDeleteResponse {
+  deleted_count: number;
+}
+
+export interface RemedyPlanResponse {
+  plan: PlanRead;
+  holding: Holding;
 }
 
 export interface FinancialSummary {

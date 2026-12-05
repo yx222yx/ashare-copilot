@@ -9,6 +9,7 @@ from sqlalchemy.orm import sessionmaker
 from app.backtest.engine import run_single_stock_backtest
 from app.backtest.schemas import BacktestRequest
 from app.db.base import Base, make_engine
+from app.guardrails.models import TradePlan
 from app.providers.base import DailyBar, MarketDataProvider
 
 
@@ -277,6 +278,11 @@ def backtest_api(tmp_path):
     app.include_router(router)
     try:
         Base.metadata.create_all(engine)
+        with app.state.session_factory.begin() as session:
+            session.add(TradePlan(
+                id=7, symbol="000001", name="Test Stock", track="A",
+                planned_position_ratio=0.1, first_tranche_ratio=0.1,
+            ))
         with TestClient(app) as client:
             yield client
     finally:
@@ -293,6 +299,7 @@ def test_router_runs_persists_lists_and_retrieves_single_stock_backtests(backtes
     assert response.status_code == 200, response.text
     saved = response.json()
     assert saved["strategy_name"] == "Entry Zone"
+    assert saved["plan_id"] == 7
     assert saved["metrics"]["benchmark_return_pct"] == pytest.approx(10)
     assert [point["trade_date"] for point in saved["equity_curve"]] == [
         (FIRST_DAY + timedelta(days=day)).isoformat() for day in range(3)
@@ -322,3 +329,76 @@ def test_router_rejects_invalid_rules_and_an_empty_bar_window(backtest_api):
     assert response.status_code == 422
     assert response.json()["detail"] == "No daily bars in the requested date range"
     assert client.get("/api/backtests/").json() == []
+
+
+@pytest.mark.parametrize(("symbol", "plan_id", "detail"), [
+    ("000001", 9999, "Trade plan not found"),
+    ("000001", 2**63, "Trade plan not found"),
+    ("600001", 7, "Trade plan symbol does not match the backtest symbol"),
+])
+def test_run_rejects_invalid_trade_plan(backtest_api, symbol, plan_id, detail):
+    request = request_for([daily_bar(0, 10, symbol=symbol), daily_bar(2, 11, symbol=symbol)], plan_id=plan_id)
+    response = backtest_api.post("/api/backtests/run", json=request.model_dump(mode="json"))
+    assert response.status_code == 422
+    assert response.json()["detail"] == detail
+    assert backtest_api.get("/api/backtests/").json() == []
+
+
+@pytest.mark.parametrize(("limit", "status"), [(0, 422), (1, 200), (100, 200), (101, 422)])
+def test_list_backtests_limit_bounds(backtest_api, limit, status):
+    assert backtest_api.get("/api/backtests/", params={"limit": limit}).status_code == status
+
+
+def save_run(client, symbol="000001"):
+    request = request_for([daily_bar(0, 10, symbol=symbol), daily_bar(2, 11, symbol=symbol)])
+    response = client.post("/api/backtests/run", json=request.model_dump(mode="json"))
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
+
+
+def test_delete_backtest_removes_only_the_requested_run_and_returns_404_on_retry(backtest_api):
+    client = backtest_api
+    run_id = save_run(client)
+    retained_id = save_run(client)
+    route = f"/api/backtests/{run_id}"
+
+    response = client.delete(route)
+    assert response.status_code == 204
+    assert response.content == b""
+    assert client.get(route).status_code == 404
+    assert client.delete(route).status_code == 404
+    assert client.delete(f"/api/backtests/{2**63}").status_code == 404
+    assert client.get(f"/api/backtests/{retained_id}").status_code == 200
+
+
+def test_batch_delete_removes_requested_runs_and_counts_duplicate_ids_once(backtest_api):
+    client = backtest_api
+    first_id, second_id = save_run(client), save_run(client)
+    same_symbol_id = save_run(client)
+    other_symbol_id = save_run(client, "600001")
+
+    response = client.post("/api/backtests/batch-delete", json={"symbol": "000001", "ids": [first_id, second_id, first_id]})
+
+    assert response.status_code == 200
+    assert response.json() == {"deleted_count": 2}
+    assert {run["id"] for run in client.get("/api/backtests/").json()} == {same_symbol_id, other_symbol_id}
+
+
+@pytest.mark.parametrize(("invalid_id", "status"), [(9999, 404), (2**63, 404), (None, 409)])
+def test_batch_delete_rolls_back_when_any_run_is_missing_or_for_another_symbol(backtest_api, invalid_id, status):
+    client = backtest_api
+    first_id, second_id = save_run(client), save_run(client)
+    other_id = save_run(client, "600001")
+    if invalid_id is None:
+        invalid_id = other_id
+
+    response = client.post("/api/backtests/batch-delete", json={"symbol": "000001", "ids": [first_id, invalid_id, second_id]})
+
+    assert response.status_code == status
+    assert {run["id"] for run in client.get("/api/backtests/").json()} == {first_id, second_id, other_id}
+
+
+@pytest.mark.parametrize("ids", [[], [1, 0], [-1], [True], [1] * 201])
+def test_batch_delete_rejects_invalid_id_lists(backtest_api, ids):
+    response = backtest_api.post("/api/backtests/batch-delete", json={"symbol": "000001", "ids": ids})
+    assert response.status_code == 422

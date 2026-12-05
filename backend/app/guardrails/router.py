@@ -8,7 +8,7 @@ from app.api.market import Cache, StockSymbol
 from app.db.base import get_db
 from app.guardrails.models import PlanStatus, Stage, Track
 from app.guardrails.schemas import (
-    AlertRead, DeviationRead, DraftInput, Guidance, PlanRead, SettingsRead, SettingsUpdate,
+    AlertRead, DeviationRead, DraftInput, Guidance, PlanRead, PlanReviseInput, SettingsRead, SettingsUpdate,
     Symbol, TrackSwitch, WatchlistInput, WatchlistRead, WatchlistUpdate,
 )
 from app.guardrails.sentinel import SignalSentinel, market_snapshot
@@ -96,9 +96,20 @@ def lock_plan(plan_id: int, service: Service):
     return service.lock_plan(plan_id)
 
 
+@router.post("/plans/{plan_id}/revise", response_model=PlanRead)
+def revise_plan(plan_id: int, data: PlanReviseInput, service: Service):
+    return service.revise_plan(plan_id, data.draft_id, data.reason)
+
+
+@router.delete("/plans/{plan_id}", status_code=204)
+def delete_draft(plan_id: int, service: Service) -> Response:
+    service.delete_draft(plan_id)
+    return Response(status_code=204)
+
+
 @router.post("/plans/{plan_id}/close", response_model=PlanRead)
-def close_plan(plan_id: int, service: Service):
-    return service.close_plan(plan_id)
+def close_plan(plan_id: int, service: Service, force: bool = False):
+    return service.close_plan(plan_id, force)
 
 
 @router.post("/plans/{symbol}/switch-track", response_model=DeviationRead)

@@ -116,6 +116,11 @@ class DraftInput(PlanFields):
     id: int | None = Field(default=None, gt=0)
 
 
+class PlanReviseInput(InputModel):
+    draft_id: int = Field(gt=0)
+    reason: str = ""
+
+
 class PlanRead(PlanFields):
     model_config = ConfigDict(from_attributes=True)
 

@@ -1,24 +1,47 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from app.guardrails.models import TradePlan
 from app.providers.base import MarketDataProvider
 from app.providers.cache_service import MarketCache
 
 from .engine import run_single_stock_backtest
 from .models import BacktestRun
-from .schemas import BacktestRequest, BacktestResultResponse
+from .schemas import BacktestBatchDeleteRequest, BacktestRequest, BacktestResultResponse
+
+
+MAX_SQLITE_ID = (1 << 63) - 1
 
 
 class NoBarsInWindow(ValueError):
     pass
 
 
+class InvalidBacktestPlan(ValueError):
+    pass
+
+
+class BacktestRunNotFound(LookupError):
+    pass
+
+
+class BacktestSymbolMismatch(ValueError):
+    pass
+
+
 def run_backtest(
     db: Session, provider: MarketDataProvider, request: BacktestRequest, is_st: bool = False,
 ) -> BacktestResultResponse:
+    if request.plan_id is not None:
+        plan = db.get(TradePlan, request.plan_id) if 0 < request.plan_id <= MAX_SQLITE_ID else None
+        if plan is None:
+            raise InvalidBacktestPlan("Trade plan not found")
+        if plan.symbol != request.symbol:
+            raise InvalidBacktestPlan("Trade plan symbol does not match the backtest symbol")
+
     today = datetime.now(ZoneInfo("Asia/Shanghai")).date()
     # The cache returns the latest N bars. Calendar days bound the number of
     # trading sessions between the requested start and today, even for old windows.
@@ -61,3 +84,33 @@ def list_backtests(
 def get_backtest(db: Session, run_id: int) -> BacktestResultResponse | None:
     run = db.get(BacktestRun, run_id)
     return BacktestResultResponse.model_validate(run) if run is not None else None
+
+
+def delete_backtest(db: Session, run_id: int) -> None:
+    if not 0 < run_id <= MAX_SQLITE_ID:
+        raise BacktestRunNotFound("Backtest run not found")
+    with db.begin():
+        statement = delete(BacktestRun).where(BacktestRun.id == run_id).returning(BacktestRun.id)
+        if db.scalar(statement) is None:
+            raise BacktestRunNotFound("Backtest run not found")
+
+
+def batch_delete_backtests(db: Session, request: BacktestBatchDeleteRequest) -> int:
+    if max(request.ids) > MAX_SQLITE_ID:
+        raise BacktestRunNotFound("One or more backtest runs were not found")
+
+    with db.begin():
+        requested = BacktestRun.id.in_(request.ids)
+        matching = requested & (BacktestRun.symbol == request.symbol)
+        row_count = select(func.count()).select_from(BacktestRun)
+        matching_count = row_count.where(matching).scalar_subquery()
+        # Check the full set in the DELETE statement so another request cannot change it between validation and deletion.
+        statement = (
+            delete(BacktestRun).where(matching, matching_count == len(request.ids)).returning(BacktestRun.id)
+        )
+        deleted_count = len(db.scalars(statement).all())
+        if deleted_count == len(request.ids):
+            return deleted_count
+        if deleted_count or db.scalar(row_count.where(requested)) != len(request.ids):
+            raise BacktestRunNotFound("One or more backtest runs were not found")
+        raise BacktestSymbolMismatch("One or more backtest runs belong to a different symbol")

@@ -52,7 +52,8 @@ def execution(client, side="BUY", **overrides):
     })
 
 
-def test_open_holding_keeps_its_track_when_a_conflicting_plan_exists(client):
+@pytest.mark.parametrize("legacy_holding", [False, True])
+def test_open_holding_keeps_its_track_when_a_conflicting_plan_exists(client, legacy_holding):
     from sqlalchemy import delete
 
     from app.guardrails.models import WatchlistItem
@@ -63,7 +64,7 @@ def test_open_holding_keeps_its_track_when_a_conflicting_plan_exists(client):
         db.execute(delete(WatchlistItem).where(WatchlistItem.symbol == "000001"))
 
     plan = locked_plan(client, track="B")
-    bought = execution(client, track="B", executed_at=plan["locked_at"])
+    bought = execution(client, track="B", executed_at=plan["locked_at"], legacy_holding=legacy_holding)
     assert (bought["execution"]["track"], bought["execution"]["plan_id"]) == ("A", None)
     assert bought["holding"]["shares"] == 200
     response = client.post("/api/ledger/executions", json={
@@ -71,6 +72,7 @@ def test_open_holding_keeps_its_track_when_a_conflicting_plan_exists(client):
     })
     assert response.status_code == 409
     assert client.get("/api/ledger/summary").json()["tracks"]["B"]["holdings"] == []
+    assert client.get("/api/plans").json() == [plan]
 
 
 def test_draft_cannot_set_execution_track_or_be_linked(client):
@@ -132,7 +134,7 @@ def test_left_side_trial_checks_cumulative_buys_before_right_side_unlock(client)
     assert deviations[0]["details_json"]["bought_ratio"] == pytest.approx(0.052)
 
 
-def test_locked_entry_plan_does_not_cover_unplanned_holding(client):
+def test_remedy_plan_replaces_locked_entry_plan_for_unplanned_holding(client):
     execution(client)
     entry = locked_plan(client)
 
@@ -145,7 +147,44 @@ def test_locked_entry_plan_does_not_cover_unplanned_holding(client):
     assert remedy["plan"]["status"] == "ACTIVE"
     assert remedy["holding"]["needs_remedy_plan"] is False
     assert remedy["holding"]["plan_id"] == remedy["plan"]["id"]
-    assert client.get("/api/plans?status=LOCKED").json() == [entry]
+    assert client.get("/api/plans?status=LOCKED").json() == []
+    closed, = client.get("/api/plans?status=CLOSED").json()
+    assert closed["id"] == entry["id"]
+
+
+def test_revision_carries_ledger_coverage_without_rebinding_old_fills(client):
+    old = locked_plan(client)
+    bought = execution(client)["execution"]
+    draft = post(client, "/api/plans/draft", {
+        "symbol": "000001", "name": "Stock", "track": "A",
+        "planned_position_ratio": 0.15, "stop_loss_price": 9, "core_exit_rule_text": "Exit on trend breakdown",
+        "relief_exit_price": 12, "relief_exit_ratio": 0.25,
+    })
+    replacement = post(client, f"/api/plans/{old['id']}/revise", {"draft_id": draft["id"]})
+    assert replacement["status"] == "ACTIVE"
+    holding, = client.get("/api/ledger/summary").json()["tracks"]["A"]["holdings"]
+    assert (holding["plan_id"], holding["needs_remedy_plan"]) == (replacement["id"], False)
+
+    path = f"/api/ledger/executions/{bought['id']}"
+    corrected = client.patch(path, json={"price": 10.5})
+    assert corrected.is_success, corrected.text
+    assert corrected.json()["execution"]["plan_id"] == old["id"]
+    assert corrected.json()["holding"]["plan_id"] == replacement["id"]
+    assert client.get("/api/plans?status=ACTIVE").json() == [replacement]
+
+    sale = execution(client, "SELL", quantity=25, price=12, exit_reason="RELIEF")["execution"]
+    assert sale["plan_id"] == replacement["id"]
+    assert client.get("/api/deviations").json() == []
+    execution(client, "SELL", quantity=1, price=12, exit_reason="RELIEF")
+    deviation, = client.get("/api/deviations").json()
+    assert (deviation["plan_id"], deviation["details_json"]["sold_ratio"]) == (replacement["id"], 0.26)
+
+    assert client.post(f"/api/plans/{replacement['id']}/close?force=true").is_success
+    corrected = client.patch(path, json={"fee": 5})
+    assert corrected.is_success, corrected.text
+    assert corrected.json()["execution"]["plan_id"] == old["id"]
+    assert corrected.json()["holding"]["needs_remedy_plan"] is True
+    assert client.get("/api/plans?status=ACTIVE").json() == []
 
 
 @pytest.mark.parametrize("status", ["LOCKED", "ACTIVE"])
@@ -225,13 +264,14 @@ def test_split_relief_sales_use_original_share_allowance_and_exclude_core_and_st
 def test_existing_ledger_can_record_exit_reasons_after_database_initialization(client):
     from app.db.init_db import init_db
 
-    plan = locked_plan(client, relief_exit_ratio=0.25)
+    plan = locked_plan(client, relief_exit_price=11, relief_exit_ratio=0.25)
     bought = execution(client)["execution"]
     engine = client.app.state.session_factory.kw["bind"]
     with engine.begin() as connection:
         connection.exec_driver_sql("ALTER TABLE trade_executions DROP COLUMN exit_reason")
         connection.exec_driver_sql("ALTER TABLE trade_executions DROP COLUMN deleted_at")
         connection.exec_driver_sql("ALTER TABLE trade_executions DROP COLUMN right_side_unlocked")
+        connection.exec_driver_sql("DROP TABLE plan_revisions")
 
     init_db(engine)
     init_db(engine)
@@ -602,7 +642,7 @@ def test_patch_plan_binding_preserves_execution_track_before_logged_switch(clien
 
 
 def test_patch_and_delete_reconcile_linked_plan_and_watchlist(client):
-    plan = locked_plan(client, relief_exit_ratio=0.25)
+    plan = locked_plan(client, relief_exit_price=12, relief_exit_ratio=0.25)
     execution(client)
     sell = execution(client, "SELL", quantity=100, price=12)["execution"]
     path = f"/api/ledger/executions/{sell['id']}"
@@ -709,7 +749,7 @@ def test_withdrawn_broker_fill_can_be_reimported_under_a_new_id(client):
 
 
 def test_deleted_sale_is_excluded_from_cumulative_relief_exit(client):
-    locked_plan(client, relief_exit_ratio=0.25)
+    locked_plan(client, relief_exit_price=11, relief_exit_ratio=0.25)
     execution(client)
     withdrawn = execution(client, "SELL", quantity=25, exit_reason="RELIEF")["execution"]
     assert client.delete(f"/api/ledger/executions/{withdrawn['id']}").status_code == 204

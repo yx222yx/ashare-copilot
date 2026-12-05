@@ -117,6 +117,20 @@ class BacktestRequest(RuleModel):
         return self
 
 
+class BacktestBatchDeleteRequest(BaseModel):
+    symbol: StockSymbol
+    ids: list[Annotated[int, Field(gt=0, strict=True)]] = Field(min_length=1, max_length=200)
+
+    @field_validator("ids")
+    @classmethod
+    def deduplicate_ids(cls, ids: list[int]) -> list[int]:
+        return list(dict.fromkeys(ids))
+
+
+class BacktestBatchDeleteResponse(BaseModel):
+    deleted_count: int
+
+
 class BacktestTrade(BaseModel):
     trade_date: date
     side: Literal["BUY", "SELL"]

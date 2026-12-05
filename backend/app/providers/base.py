@@ -31,6 +31,19 @@ class StockQuote(MarketData):
     previous_close: float | None = None
     change_pct: float | None = None
     volume: int | None = None  # Shares.
+    open: float | None = None
+    high: float | None = None
+    low: float | None = None
+    amount: float | None = None  # CNY.
+    turnover_rate: float | None = None  # Percent.
+    volume_ratio: float | None = None
+    amplitude: float | None = None  # Percent.
+    pe: float | None = None
+    pb: float | None = None
+    float_market_cap: float | None = None  # CNY.
+    total_market_cap: float | None = None  # CNY.
+    limit_up: float | None = None
+    limit_down: float | None = None
     as_of: datetime
     source: str
 
