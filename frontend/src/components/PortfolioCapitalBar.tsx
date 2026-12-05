@@ -190,8 +190,8 @@ export function PortfolioCapitalBar({
             <input
               required
               type="number"
-              step="1000"
-              min="1000"
+              step="0.01"
+              min="0.01"
               value={capitalInput}
               onChange={(e) => setCapitalInput(e.target.value)}
               className="v-input v-mono"
@@ -204,7 +204,7 @@ export function PortfolioCapitalBar({
               <input
                 required
                 type="number"
-                step="1"
+                step="0.1"
                 min="0"
                 max="100"
                 value={trackAInput}
@@ -217,7 +217,7 @@ export function PortfolioCapitalBar({
               <input
                 required
                 type="number"
-                step="1"
+                step="0.1"
                 min="0"
                 max="100"
                 value={trackBInput}

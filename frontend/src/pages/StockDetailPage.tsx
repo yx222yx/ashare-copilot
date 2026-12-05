@@ -456,8 +456,8 @@ export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
                   <label className="block text-xs font-medium mb-1">初始资金 (¥)</label>
                   <input
                     type="number"
-                    step="1000"
-                    min="1000"
+                    step="0.01"
+                    min="0.01"
                     value={btCapital}
                     onChange={(e) => setBtCapital(Number(e.target.value))}
                     className="v-input v-mono"
@@ -467,7 +467,7 @@ export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
                   <label className="block text-xs font-medium mb-1">硬止损跌幅 (%)</label>
                   <input
                     type="number"
-                    step="0.1"
+                    step="any"
                     min="1"
                     max="40"
                     value={btStopPct}
@@ -479,7 +479,7 @@ export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
                   <label className="block text-xs font-medium mb-1">减压目标涨幅 (%)</label>
                   <input
                     type="number"
-                    step="0.1"
+                    step="any"
                     min="0"
                     max="50"
                     value={btReliefPct}
@@ -491,7 +491,7 @@ export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
                   <label className="block text-xs font-medium mb-1">减压比例 (0~0.35)</label>
                   <input
                     type="number"
-                    step="0.01"
+                    step="any"
                     min="0"
                     max="0.35"
                     value={btReliefRatio}
@@ -503,7 +503,7 @@ export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
                   <label className="block text-xs font-medium mb-1">主仓移动回撤 (%)</label>
                   <input
                     type="number"
-                    step="0.1"
+                    step="any"
                     min="1"
                     max="40"
                     value={btTrailingPct}
@@ -801,7 +801,7 @@ export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
                     <label className="block mb-1 font-medium">计划总仓位 (0~1)</label>
                     <input
                       type="number"
-                      step="0.01"
+                      step="any"
                       min="0.01"
                       max="1"
                       value={plannedPos}
@@ -815,7 +815,7 @@ export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
                     </label>
                     <input
                       type="number"
-                      step="0.001"
+                      step="any"
                       min="0"
                       max="1"
                       value={firstTranche}
@@ -868,7 +868,7 @@ export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
                     <label className="block mb-1 font-medium">移动回撤止盈 (%)</label>
                     <input
                       type="number"
-                      step="0.1"
+                      step="any"
                       value={trailingPct}
                       onChange={(e) => setTrailingPct(e.target.value)}
                       className="v-input v-mono"
@@ -894,7 +894,7 @@ export function StockDetailPage({ symbol, theme }: StockDetailPageProps) {
                     <label className="block mb-1 font-medium">减压比例 (≤0.35)</label>
                     <input
                       type="number"
-                      step="0.01"
+                      step="any"
                       max="0.35"
                       min="0"
                       value={reliefRatio}
