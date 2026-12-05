@@ -14,6 +14,8 @@ class Settings(BaseSettings):
     intraday_poll_interval_seconds: int = Field(120, gt=0)
     deepseek_api_key: SecretStr = SecretStr("")
     deepseek_base_url: str = "https://api.deepseek.com"
+    deepseek_model_chat: str = "deepseek-chat"
+    deepseek_model_reasoner: str = "deepseek-reasoner"
 
 
 settings = Settings()

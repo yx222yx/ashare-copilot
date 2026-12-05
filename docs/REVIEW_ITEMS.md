@@ -18,3 +18,11 @@ Records autonomous architectural, data-source, and UX decisions made during T01�
 2. **Immutable Deviation Log**: `plan_deviations` enforces SQLite `BEFORE UPDATE/DELETE` triggers so recorded `Plan Deviation` events (including mid-hold `Track B -> Track A` switches) cannot be silently erased or edited.
 3. **Relief Reduction Cap**: Optional `Two-Stage Exit` relief reduction is bounded to `(0, 0.35]` at plan lock time so at least 65%–80% core position stays governed by trend/trailing/sector-ebb exit rules.
 
+## T05 — Global Markets, News Catalyst Briefs & DeepSeek Quick-Assist (#6)
+1. **7-Day Highlight Window**: `/api/catalysts/highlights` matches exact symbol mentions across `CatalystBrief` and `ManualCatalystEvent` within a 7-day lookback window and surfaces read-only badges on matching `Watchlist Pool` / `LOCKED` / `ACTIVE` plans without modifying any plan field.
+2. **Graceful Unconfigured DeepSeek**: When `DEEPSEEK_API_KEY` is blank or the `.env.example` placeholder, DeepSeek endpoints make zero network calls and return a structured `unconfigured` status guiding the user either to fill `.env` or use Antigravity/Codex over MCP.
+
+## T06 — Trade Ledger, Broker Statement Import & Remedy Plans (#7)
+1. **Moving-Average Cost & Unmatched Sells**: Position cost basis uses moving-average acquisition cost including buy charges; any historical sell whose prior buys were not imported is still accepted and flagged as `unmatched_sell_shares` rather than rejected.
+2. **Automatic Early-Exit Detection & Track Switch Basis**: Automatic early breakeven exit detection flags full liquidations occurring within a 1% band around average cost or relief price when `Two-Stage Exit` rules were active. Mid-hold track switches carry open cost basis forward to the target track while preserving prior realized PnL in the original track.
+

@@ -8,12 +8,15 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker
 
+from app.ai.router import router as ai_router
 from app.api.market import router
 from app.backtest.router import router as backtest_router
+from app.catalysts.router import router as catalysts_router
 from app.db.base import SessionLocal, engine
 from app.db.init_db import init_db
 from app.guardrails.router import router as guardrails_router
 from app.guardrails.sentinel import configure_sentinel_scheduler
+from app.ledger.router import router as ledger_router
 from app.providers.base import MarketDataProvider, UpstreamError
 from app.providers.market_provider import build_market_provider
 
@@ -61,6 +64,9 @@ def create_app(
     application.include_router(router)
     application.include_router(backtest_router)
     application.include_router(guardrails_router)
+    application.include_router(catalysts_router)
+    application.include_router(ai_router)
+    application.include_router(ledger_router)
     return application
 
 
