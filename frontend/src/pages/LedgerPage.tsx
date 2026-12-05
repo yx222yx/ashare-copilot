@@ -6,21 +6,29 @@ import {
   fmtCompactMoney,
   fmtDateTime,
   fmtMoney,
+  fmtPct,
   fmtRatioPct,
 } from "../lib/format";
+import { computeHoldingValuation, computePortfolioTotals } from "../lib/portfolio";
 import type {
   DeviationRead,
   ExecutionRead,
   ImportBatch,
   ImportResult,
   LedgerSummary,
+  SettingsRead,
+  StockQuote,
   Track,
 } from "../types/api";
 import { TrackBadge } from "../components/GuidanceBadge";
 import { ModalDialog } from "../components/ModalDialog";
+import { PortfolioCapitalBar } from "../components/PortfolioCapitalBar";
 
 export function LedgerPage({ onOpenStock }: { onOpenStock: (symbol: string) => void }) {
   const [summary, setSummary] = useState<LedgerSummary | null>(null);
+  const [settings, setSettings] = useState<SettingsRead | null>(null);
+  const [quotes, setQuotes] = useState<Record<string, StockQuote>>({});
+  const [refreshingQuotes, setRefreshingQuotes] = useState(false);
   const [executions, setExecutions] = useState<ExecutionRead[]>([]);
   const [deviations, setDeviations] = useState<DeviationRead[]>([]);
   const [loading, setLoading] = useState(true);
@@ -51,24 +59,60 @@ export function LedgerPage({ onOpenStock }: { onOpenStock: (symbol: string) => v
   const [remedyCoreRule, setRemedyCoreRule] = useState("跌破 20 日均线或板块退潮时全部离场");
   const [savingRemedy, setSavingRemedy] = useState(false);
 
+  const fetchHoldingQuotes = useCallback(async (ledgerData: LedgerSummary, forceRefresh = false) => {
+    const heldSymbols = Array.from(
+      new Set([
+        ...ledgerData.tracks.A.holdings.map((h) => h.symbol),
+        ...ledgerData.tracks.B.holdings.map((h) => h.symbol),
+      ])
+    );
+    if (heldSymbols.length === 0) {
+      setQuotes({});
+      return;
+    }
+    if (forceRefresh) setRefreshingQuotes(true);
+    try {
+      const results = await Promise.all(
+        heldSymbols.map(async (sym) => {
+          try {
+            const q = await api.getQuote(sym, forceRefresh);
+            return [sym, q] as const;
+          } catch {
+            return null;
+          }
+        })
+      );
+      const qMap: Record<string, StockQuote> = {};
+      for (const item of results) {
+        if (item) qMap[item[0]] = item[1];
+      }
+      setQuotes(qMap);
+    } finally {
+      setRefreshingQuotes(false);
+    }
+  }, []);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [s, ex, dv] = await Promise.all([
+      const [s, cfg, ex, dv] = await Promise.all([
         api.getLedgerSummary(),
+        api.getSettings(),
         api.listExecutions(undefined, undefined, 100),
         api.listDeviations(),
       ]);
       setSummary(s);
+      setSettings(cfg);
       setExecutions(ex);
       setDeviations(dv);
+      fetchHoldingQuotes(s, false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载交易账本失败");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [fetchHoldingQuotes]);
 
   useEffect(() => {
     loadAll();
@@ -163,13 +207,28 @@ export function LedgerPage({ onOpenStock }: { onOpenStock: (symbol: string) => v
   const renderTrackSummaryCard = (t: Track) => {
     const ts = summary?.tracks[t];
     if (!ts) return null;
+    const totals = summary ? computePortfolioTotals(summary, quotes) : null;
+    const tv = totals?.tracks[t];
     const devList = Object.entries(ts.deviation_counts).filter(([, c]) => (c ?? 0) > 0);
     return (
       <section className="v-folio p-4 flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <TrackBadge track={t} />
           <div className="v-mono text-xs" style={{ color: "var(--v-ink-2)" }}>
-            持仓成本 {fmtCompactMoney(ts.cost_value)} ({fmtRatioPct(ts.exposure_ratio)}) · 已实现盈亏{" "}
+            市值 ¥{fmtCompactMoney(tv?.marketValue ?? ts.cost_value)} ({fmtRatioPct(ts.exposure_ratio)}) · 浮盈{" "}
+            <strong
+              style={{
+                color:
+                  (tv?.unrealizedPnl ?? 0) > 0
+                    ? "var(--v-err)"
+                    : (tv?.unrealizedPnl ?? 0) < 0
+                      ? "var(--v-teal-text)"
+                      : "var(--v-ink)",
+              }}
+            >
+              {tv?.unrealizedPnl != null ? `${tv.unrealizedPnl > 0 ? "+" : ""}¥${fmtMoney(tv.unrealizedPnl)}` : "—"}
+            </strong>{" "}
+            · 已实现{" "}
             <strong
               style={{
                 color:
@@ -210,51 +269,97 @@ export function LedgerPage({ onOpenStock }: { onOpenStock: (symbol: string) => v
                 <tr>
                   <th>标的</th>
                   <th className="num">股数</th>
-                  <th className="num">均价</th>
+                  <th className="num">现价 / 当日</th>
+                  <th className="num">成本均价</th>
+                  <th className="num">持仓市值</th>
+                  <th className="num">浮盈亏</th>
                   <th className="num">占比</th>
                   <th>护栏状态</th>
                 </tr>
               </thead>
               <tbody>
-                {ts.holdings.map((h) => (
-                  <tr key={h.symbol}>
-                    <td>
-                      <button
-                        type="button"
-                        onClick={() => onOpenStock(h.symbol)}
-                        className="bg-transparent border-0 p-0 text-left cursor-pointer"
-                        style={{ color: "var(--v-accent)" }}
-                      >
-                        <div className="font-semibold">{h.name}</div>
-                        <div className="v-mono text-[11px]">{h.symbol}</div>
-                      </button>
-                    </td>
-                    <td className="num">{h.shares}</td>
-                    <td className="num">{fmtMoney(h.avg_cost)}</td>
-                    <td className="num">{fmtRatioPct(h.exposure_ratio)}</td>
-                    <td>
-                      {h.needs_remedy_plan ? (
+                {ts.holdings.map((h) => {
+                  const val = computeHoldingValuation(h, quotes[h.symbol]);
+                  const pnlColor =
+                    val.unrealizedPnl == null
+                      ? "var(--v-ink-3)"
+                      : val.unrealizedPnl > 0
+                        ? "var(--v-err)"
+                        : val.unrealizedPnl < 0
+                          ? "var(--v-teal-text)"
+                          : "var(--v-ink)";
+                  const dayColor =
+                    val.changePct == null
+                      ? "var(--v-ink-3)"
+                      : val.changePct >= 0
+                        ? "var(--v-err)"
+                        : "var(--v-teal-text)";
+                  return (
+                    <tr key={h.symbol}>
+                      <td>
                         <button
                           type="button"
-                          onClick={() => setRemedyTarget({ symbol: h.symbol, track: h.track })}
-                          className="v-btn v-btn--warn text-xs"
-                          style={{ padding: "4px 9px" }}
+                          onClick={() => onOpenStock(h.symbol)}
+                          className="bg-transparent border-0 p-0 text-left cursor-pointer"
+                          style={{ color: "var(--v-accent)" }}
                         >
-                          <AlertTriangle size={12} />
-                          <span>补签补救计划</span>
+                          <div className="font-semibold">{h.name}</div>
+                          <div className="v-mono text-[11px]">{h.symbol}</div>
                         </button>
-                      ) : (
-                        <span
-                          className="v-pill text-[11px]"
-                          style={{ backgroundColor: "var(--v-teal-soft)", color: "var(--v-teal-text)" }}
-                        >
-                          <ShieldCheck size={12} />
-                          <span>计划 #{h.plan_id}</span>
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="num">{h.shares}</td>
+                      <td className="num">
+                        {val.price != null ? (
+                          <div>
+                            <div>{fmtMoney(val.price)}</div>
+                            <div className="text-[11px]" style={{ color: dayColor }}>
+                              {fmtPct(val.changePct)}
+                            </div>
+                          </div>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className="num">{fmtMoney(h.avg_cost)}</td>
+                      <td className="num font-semibold">¥{fmtMoney(val.marketValue)}</td>
+                      <td className="num" style={{ color: pnlColor }}>
+                        {val.unrealizedPnl != null ? (
+                          <div>
+                            <div>
+                              {val.unrealizedPnl > 0 ? "+" : ""}
+                              {fmtMoney(val.unrealizedPnl)}
+                            </div>
+                            <div className="text-[11px]">{fmtPct(val.unrealizedPnlPct)}</div>
+                          </div>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className="num">{fmtRatioPct(h.exposure_ratio)}</td>
+                      <td>
+                        {h.needs_remedy_plan ? (
+                          <button
+                            type="button"
+                            onClick={() => setRemedyTarget({ symbol: h.symbol, track: h.track })}
+                            className="v-btn v-btn--warn text-xs"
+                            style={{ padding: "4px 9px" }}
+                          >
+                            <AlertTriangle size={12} />
+                            <span>补签补救计划</span>
+                          </button>
+                        ) : (
+                          <span
+                            className="v-pill text-[11px]"
+                            style={{ backgroundColor: "var(--v-teal-soft)", color: "var(--v-teal-text)" }}
+                          >
+                            <ShieldCheck size={12} />
+                            <span>计划 #{h.plan_id}</span>
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -366,10 +471,20 @@ export function LedgerPage({ onOpenStock }: { onOpenStock: (symbol: string) => v
           加载中…
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {renderTrackSummaryCard("A")}
-          {renderTrackSummaryCard("B")}
-        </div>
+        <>
+          <PortfolioCapitalBar
+            summary={summary}
+            settings={settings}
+            quotes={quotes}
+            refreshingQuotes={refreshingQuotes}
+            onRefreshQuotes={() => summary && fetchHoldingQuotes(summary, true)}
+            onSettingsUpdated={loadAll}
+          />
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {renderTrackSummaryCard("A")}
+            {renderTrackSummaryCard("B")}
+          </div>
+        </>
       )}
 
       {/* Manual Trade Entry + Execution History + Deviation Log */}

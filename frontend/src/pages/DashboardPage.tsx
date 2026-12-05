@@ -19,10 +19,13 @@ import type {
   MarketOverview,
   PlanRead,
   SettingsRead,
+  StockQuote,
   Track,
   WatchlistRead,
 } from "../types/api";
+import { computeHoldingValuation, computePortfolioTotals } from "../lib/portfolio";
 import { GuidanceBadge, LeftTrialBadge, PlanStatusBadge, TrackBadge } from "../components/GuidanceBadge";
+import { PortfolioCapitalBar } from "../components/PortfolioCapitalBar";
 
 interface DashboardPageProps {
   onOpenStock: (symbol: string) => void;
@@ -47,9 +50,44 @@ export function DashboardPage({
   const [overview, setOverview] = useState<MarketOverview | null>(null);
   const [globalMkt, setGlobalMkt] = useState<GlobalMarket | null>(null);
   const [guidances, setGuidances] = useState<Record<string, Guidance>>({});
+  const [quotes, setQuotes] = useState<Record<string, StockQuote>>({});
+  const [refreshingQuotes, setRefreshingQuotes] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const fetchHoldingQuotes = useCallback(async (ledgerData: LedgerSummary, forceRefresh = false) => {
+    const heldSymbols = Array.from(
+      new Set([
+        ...ledgerData.tracks.A.holdings.map((h) => h.symbol),
+        ...ledgerData.tracks.B.holdings.map((h) => h.symbol),
+      ])
+    );
+    if (heldSymbols.length === 0) {
+      setQuotes({});
+      return;
+    }
+    if (forceRefresh) setRefreshingQuotes(true);
+    try {
+      const results = await Promise.all(
+        heldSymbols.map(async (sym) => {
+          try {
+            const q = await api.getQuote(sym, forceRefresh);
+            return [sym, q] as const;
+          } catch {
+            return null;
+          }
+        })
+      );
+      const qMap: Record<string, StockQuote> = {};
+      for (const item of results) {
+        if (item) qMap[item[0]] = item[1];
+      }
+      setQuotes(qMap);
+    } finally {
+      setRefreshingQuotes(false);
+    }
+  }, []);
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
@@ -71,9 +109,10 @@ export function DashboardPage({
       setHighlights(h);
       onAlertsChanged(a.filter((x) => !x.is_read).length);
 
-      // Market overview & global snapshot degrade independently if offline
+      // Market overview, global snapshot & holding quotes load independently
       api.getMarketOverview().then(setOverview).catch(() => setOverview(null));
       api.getGlobalMarket().then(setGlobalMkt).catch(() => setGlobalMkt(null));
+      fetchHoldingQuotes(l, false);
 
       const liveSymbols = Array.from(
         new Set(p.filter((x) => x.status === "LOCKED" || x.status === "ACTIVE").map((x) => x.symbol))
@@ -100,7 +139,7 @@ export function DashboardPage({
     } finally {
       setLoading(false);
     }
-  }, [onAlertsChanged]);
+  }, [onAlertsChanged, fetchHoldingQuotes]);
 
   useEffect(() => {
     loadDashboard();
@@ -143,6 +182,8 @@ export function DashboardPage({
     const trackWatch = watchlist.filter((w) => w.track === track);
     const holdings = trackSummary?.holdings ?? [];
     const devEntries = Object.entries(trackSummary?.deviation_counts ?? {}).filter(([, c]) => (c ?? 0) > 0);
+    const portfolioTotals = ledger ? computePortfolioTotals(ledger, quotes) : null;
+    const trackVal = portfolioTotals?.tracks[track];
 
     return (
       <section className="v-folio p-4 sm:p-5 flex flex-col gap-4" aria-label={isA ? "Track A 面板" : "Track B 面板"}>
@@ -158,20 +199,41 @@ export function DashboardPage({
           </div>
           <div className="text-right">
             <div className="text-xs" style={{ color: "var(--v-ink-3)" }}>
-              已实现盈亏
+              持仓市值 / 浮盈亏
             </div>
-            <div
-              className="v-mono text-base font-semibold"
-              style={{
-                color:
-                  (trackSummary?.realized_pnl ?? 0) > 0
-                    ? "var(--v-err)"
-                    : (trackSummary?.realized_pnl ?? 0) < 0
-                      ? "var(--v-teal-text)"
-                      : "var(--v-ink)",
-              }}
-            >
-              {fmtMoney(trackSummary?.realized_pnl ?? 0)}
+            <div className="v-mono text-sm font-semibold">
+              ¥{fmtMoney(trackVal?.marketValue ?? 0)}
+              {trackVal?.unrealizedPnl != null && (
+                <span
+                  className="ml-1.5"
+                  style={{
+                    color:
+                      trackVal.unrealizedPnl > 0
+                        ? "var(--v-err)"
+                        : trackVal.unrealizedPnl < 0
+                          ? "var(--v-teal-text)"
+                          : "var(--v-ink)",
+                  }}
+                >
+                  {trackVal.unrealizedPnl > 0 ? "+" : ""}¥{fmtMoney(trackVal.unrealizedPnl)} (
+                  {fmtPct(trackVal.unrealizedPnlPct)})
+                </span>
+              )}
+            </div>
+            <div className="v-mono text-[11px]" style={{ color: "var(--v-ink-3)" }}>
+              已实现{" "}
+              <span
+                style={{
+                  color:
+                    (trackSummary?.realized_pnl ?? 0) > 0
+                      ? "var(--v-err)"
+                      : (trackSummary?.realized_pnl ?? 0) < 0
+                        ? "var(--v-teal-text)"
+                        : "var(--v-ink-3)",
+                }}
+              >
+                {fmtMoney(trackSummary?.realized_pnl ?? 0)}
+              </span>
             </div>
           </div>
         </div>
@@ -232,14 +294,29 @@ export function DashboardPage({
               {holdings.map((h) => {
                 const g = guidances[h.symbol];
                 const hl = highlights[h.symbol] ?? [];
+                const val = computeHoldingValuation(h, quotes[h.symbol]);
+                const pnlCol =
+                  val.unrealizedPnl == null
+                    ? "var(--v-ink-2)"
+                    : val.unrealizedPnl > 0
+                      ? "var(--v-err)"
+                      : val.unrealizedPnl < 0
+                        ? "var(--v-teal-text)"
+                        : "var(--v-ink)";
+                const dayCol =
+                  val.changePct == null
+                    ? "var(--v-ink-3)"
+                    : val.changePct >= 0
+                      ? "var(--v-err)"
+                      : "var(--v-teal-text)";
                 return (
                   <div
                     key={h.symbol}
                     onClick={() => onOpenStock(h.symbol)}
                     className="v-well-md p-3 cursor-pointer v-card-lift"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-semibold text-sm">{h.name}</span>
                         <span className="v-mono text-xs" style={{ color: "var(--v-ink-3)" }}>
                           {h.symbol}
@@ -252,20 +329,39 @@ export function DashboardPage({
                             缺补救计划
                           </span>
                         )}
+                        {g ? (
+                          <GuidanceBadge state={g.guidance_state} />
+                        ) : (
+                          <span className="v-pill text-[11px]" style={{ backgroundColor: "var(--v-paper)", color: "var(--v-ink-3)" }}>
+                            无活跃计划
+                          </span>
+                        )}
                       </div>
-                      {g ? (
-                        <GuidanceBadge state={g.guidance_state} />
-                      ) : (
-                        <span className="v-pill text-[11px]" style={{ backgroundColor: "var(--v-paper)", color: "var(--v-ink-3)" }}>
-                          待获取行情
-                        </span>
-                      )}
+                      <div className="text-right v-mono">
+                        <div className="text-sm font-bold" style={{ color: "var(--v-ink)" }}>
+                          ¥{fmtMoney(val.marketValue)}
+                        </div>
+                        <div className="text-xs font-semibold" style={{ color: pnlCol }}>
+                          {val.unrealizedPnl != null
+                            ? `${val.unrealizedPnl > 0 ? "+" : ""}¥${fmtMoney(val.unrealizedPnl)} (${fmtPct(val.unrealizedPnlPct)})`
+                            : "现价未刷新"}
+                        </div>
+                      </div>
                     </div>
                     <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs v-mono" style={{ color: "var(--v-ink-2)" }}>
                       <span>
                         {h.shares} 股 · 成本 {fmtMoney(h.avg_cost)} · 占总资 {fmtRatioPct(h.exposure_ratio)}
                       </span>
-                      {g && <span>现价 {fmtMoney(g.price)}</span>}
+                      <span>
+                        {val.price != null ? (
+                          <>
+                            现价 ¥{fmtMoney(val.price)}{" "}
+                            <strong style={{ color: dayCol }}>{fmtPct(val.changePct)}</strong>
+                          </>
+                        ) : (
+                          "现价待拉取"
+                        )}
+                      </span>
                     </div>
                     {g && (
                       <p className="m-0 mt-1 text-xs" style={{ color: "var(--v-ink-2)" }}>
@@ -460,6 +556,15 @@ export function DashboardPage({
           <span>{error}</span>
         </div>
       )}
+
+      <PortfolioCapitalBar
+        summary={ledger}
+        settings={settings}
+        quotes={quotes}
+        refreshingQuotes={refreshingQuotes}
+        onRefreshQuotes={() => ledger && fetchHoldingQuotes(ledger, true)}
+        onSettingsUpdated={loadDashboard}
+      />
 
       {/* Active Signal Alerts */}
       {unreadAlerts.length > 0 && (
