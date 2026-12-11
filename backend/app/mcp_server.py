@@ -1,10 +1,11 @@
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import date
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
 from mcp.server.fastmcp import FastMCP
+from pydantic import Field
 from sqlalchemy.orm import Session
 
 from app.ai.schemas import AnalysisCreate
@@ -17,9 +18,12 @@ from app.config import settings
 from app.context.builder import ContextBuilder, NewsHours, ReviewDays
 from app.db.base import SessionLocal
 from app.db.init_db import init_db
-from app.guardrails.models import PlanSource, Stage, Track
+from app.guardrails.models import PlanSource, PlanStatus, Stage, Track
 from app.guardrails.schemas import AlertRead, DraftInput, PlanRead, Symbol, WatchlistInput, WatchlistRead
 from app.guardrails.service import GuardrailService
+from app.ledger.models import ExitReason, Side
+from app.ledger.schemas import ExecutionInput, ExecutionRead, ExecutionUpdate
+from app.ledger.service import DEFAULT_DELETE_REASON, LedgerService
 from app.providers.base import MarketDataProvider
 from app.providers.cache_service import MarketCache
 from app.providers.market_provider import build_market_provider
@@ -211,20 +215,119 @@ def create_mcp_server(
         relief_exit_price: float | None = None, relief_exit_ratio: float | None = None,
         core_exit_rule_text: str = "", trailing_drawdown_pct: float | None = None,
         is_left_trial: bool = False, rule_spec: dict | None = None,
-        thesis: str = "", source: PlanSource = "antigravity",
+        thesis: str = "", source: PlanSource = "antigravity", draft_id: int | None = None,
     ) -> ToolObject:
-        """Create a Strategy Draft with DRAFT status for manual confirmation."""
+        """Create or edit a Strategy Draft with DRAFT status for manual confirmation."""
         draft = DraftInput(
             symbol=symbol, name=name, track=track, planned_position_ratio=planned_position_ratio,
             first_tranche_ratio=first_tranche_ratio, stop_loss_price=stop_loss_price, logic_stop_text=logic_stop_text,
             entry_low=entry_low, entry_high=entry_high, relief_exit_price=relief_exit_price,
             relief_exit_ratio=relief_exit_ratio, core_exit_rule_text=core_exit_rule_text,
             trailing_drawdown_pct=trailing_drawdown_pct, is_left_trial=is_left_trial,
-            rule_spec_json=rule_spec, thesis=thesis, source=source,
+            rule_spec_json=rule_spec, thesis=thesis, source=source, id=draft_id,
         )
         with session_factory() as db:
             plan = GuardrailService(db).create_or_update_draft(draft)
             return PlanRead.model_validate(plan).model_dump(mode="json")
+
+    @server.tool()
+    def list_plans(
+        symbol: Symbol | None = None, status: PlanStatus | None = None, track: Track | None = None,
+    ) -> list[ToolObject]:
+        """Read Trade Plans, optionally filtered by symbol, status and track."""
+        with session_factory() as db:
+            plans = GuardrailService(db).list_plans(symbol=symbol, status=status, track=track)
+            return [PlanRead.model_validate(plan).model_dump(mode="json") for plan in plans]
+
+    @server.tool()
+    def delete_draft(plan_id: int) -> ToolObject:
+        """Delete a Strategy Draft by plan ID."""
+        with session_factory() as db:
+            GuardrailService(db).delete_draft(plan_id)
+            return {"deleted_plan_id": plan_id, "status": "DELETED"}
+
+    @server.tool()
+    def lock_plan(plan_id: int) -> ToolObject:
+        """Lock a Strategy Draft after validating its rules and track allocation."""
+        with session_factory() as db:
+            plan = GuardrailService(db).lock_plan(plan_id)
+            return PlanRead.model_validate(plan).model_dump(mode="json")
+
+    @server.tool()
+    def revise_plan(live_plan_id: int, draft_id: int, reason: str = "") -> ToolObject:
+        """Replace a live Trade Plan with a Strategy Draft for the same symbol and track."""
+        with session_factory() as db:
+            plan = GuardrailService(db).revise_plan(live_plan_id, draft_id, reason)
+            return PlanRead.model_validate(plan).model_dump(mode="json")
+
+    @server.tool()
+    def close_plan(plan_id: int, force: bool = False) -> ToolObject:
+        """Close a Trade Plan. Set force to true to close the last live plan for an open holding."""
+        with session_factory() as db:
+            plan = GuardrailService(db).close_plan(plan_id, force=force)
+            return PlanRead.model_validate(plan).model_dump(mode="json")
+
+    @server.tool()
+    def list_executions(
+        symbol: Symbol | None = None, track: Track | None = None, limit: Annotated[int, Field(ge=1)] = 100,
+    ) -> list[ToolObject]:
+        """Read Trade Ledger executions, newest first, with optional symbol and track filters."""
+        with session_factory() as db:
+            rows = LedgerService(db).list_executions(symbol=symbol, track=track, limit=limit)
+            return [ExecutionRead.model_validate(row).model_dump(mode="json") for row in rows]
+
+    @server.tool()
+    def record_execution(
+        symbol: Symbol, side: Side, price: float, quantity: int, name: str = "", track: Track | None = None,
+        fee: float = 0.0, tax: float = 0.0, executed_at: str | None = None, plan_id: int | None = None,
+        notes: str = "", exit_reason: ExitReason | None = None, right_side_unlocked: bool = False,
+        early_breakeven_exit: bool = False, legacy_holding: bool = False, init_stop_loss_price: float | None = None,
+        init_logic_stop_text: str = "", init_core_exit_rule_text: str = "", init_thesis: str = "",
+    ) -> ToolObject:
+        """Record a completed Trade Ledger execution. The execution time defaults to the current time."""
+        data = ExecutionInput(
+            symbol=symbol, side=side, price=price, quantity=quantity, name=name, track=track, fee=fee, tax=tax,
+            plan_id=plan_id, notes=notes, exit_reason=exit_reason, right_side_unlocked=right_side_unlocked,
+            early_breakeven_exit=early_breakeven_exit, legacy_holding=legacy_holding,
+            init_stop_loss_price=init_stop_loss_price, init_logic_stop_text=init_logic_stop_text,
+            init_core_exit_rule_text=init_core_exit_rule_text, init_thesis=init_thesis,
+            **({"executed_at": executed_at} if executed_at is not None else {}),
+        )
+        with session_factory() as db:
+            result = LedgerService(db).record_execution(data)
+            holding = result["holding"]
+            return {
+                "execution": result["execution"].model_dump(mode="json"),
+                "holding": holding.model_dump(mode="json") if holding is not None else None,
+            }
+
+    @server.tool()
+    def update_execution(
+        execution_id: int, name: str | None = None, track: Track | None = None, price: float | None = None,
+        quantity: int | None = None, fee: float | None = None, tax: float | None = None, notes: str | None = None,
+        plan_id: int | None = None, convert_to_planned: bool = False, init_stop_loss_price: float | None = None,
+        init_logic_stop_text: str = "", correction_reason: str = "",
+    ) -> ToolObject:
+        """Correct a Trade Ledger execution and return the resulting holding, if open."""
+        data = ExecutionUpdate(
+            name=name, track=track, price=price, quantity=quantity, fee=fee, tax=tax, notes=notes, plan_id=plan_id,
+            convert_to_planned=convert_to_planned, init_stop_loss_price=init_stop_loss_price,
+            init_logic_stop_text=init_logic_stop_text, correction_reason=correction_reason,
+        )
+        with session_factory() as db:
+            result = LedgerService(db).update_execution(execution_id, data)
+            holding = result["holding"]
+            return {
+                "execution": result["execution"].model_dump(mode="json"),
+                "holding": holding.model_dump(mode="json") if holding is not None else None,
+            }
+
+    @server.tool()
+    def delete_execution(execution_id: int, reason: str = DEFAULT_DELETE_REASON) -> ToolObject:
+        """Withdraw a Trade Ledger execution and recalculate the affected holding and plan status."""
+        with session_factory() as db:
+            LedgerService(db).delete_execution(execution_id, reason)
+            return {"deleted_execution_id": execution_id, "status": "DELETED"}
 
     return server
 

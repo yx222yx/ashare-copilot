@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,7 +15,7 @@ from app.catalysts.schemas import EventCreate
 from app.catalysts.service import create_event
 from app.context import ContextBuilder
 from app.db.base import make_engine
-from app.guardrails.models import MARKET_TIMEZONE, AlertEvent, TradePlan, utc_now
+from app.guardrails.models import MARKET_TIMEZONE, AlertEvent, PlanRevision, TradePlan, utc_now
 from app.guardrails.schemas import DraftInput
 from app.guardrails.service import GuardrailService
 from app.ledger.models import TradeExecution
@@ -207,6 +207,8 @@ def test_mcp_tool_round_trips(setup):
                 "get_global_and_news_context", "list_alerts", "get_review_context", "run_stock_backtest",
                 "save_ai_analysis", "save_news_and_macro_brief", "upsert_watchlist_item", "submit_plan_draft",
                 "save_trade_review", "list_trade_reviews", "list_strategy_templates", "upsert_strategy_template",
+                "list_plans", "delete_draft", "lock_plan", "revise_plan", "close_plan", "list_executions",
+                "record_execution", "update_execution", "delete_execution",
             }
             created = await call(client, "upsert_watchlist_item", symbol=NEW, name="Candidate", track="A")
             updated = await call(
@@ -256,6 +258,153 @@ def test_mcp_tool_round_trips(setup):
                 assert db.get(BacktestRun, run["run_id"]).metrics_json == run["metrics"]
 
     asyncio.run(round_trip())
+
+
+def test_mcp_plan_and_ledger_lifecycle_round_trips(setup):
+    _, provider, sessions = setup
+    server = create_mcp_server(sessions, lambda client: provider)
+
+    async def round_trip():
+        async with create_connected_server_and_client_session(server) as client:
+            draft = await call(client, "submit_plan_draft", **DRAFT)
+            plan_id = draft["id"]
+            edited = await call(
+                client, "submit_plan_draft", **DRAFT, draft_id=plan_id,
+                core_exit_rule_text="Exit on trend breakdown", status="LOCKED",
+            )
+            assert (edited["id"], edited["status"], edited["locked_at"]) == (plan_id, "DRAFT", None)
+            assert edited["core_exit_rule_text"] == "Exit on trend breakdown"
+
+            unused = await call(client, "submit_plan_draft", **{**DRAFT, "track": "B"})
+            await call(client, "submit_plan_draft", **{**DRAFT, "symbol": B})
+            plans = await call(client, "list_plans", symbol=NEW, status="DRAFT", track="A")
+            assert plans["result"] == [edited]
+            deleted = await call(client, "delete_draft", plan_id=unused["id"])
+            assert deleted == {"deleted_plan_id": unused["id"], "status": "DELETED"}
+            assert (await call(client, "list_plans", symbol=NEW))["result"] == [edited]
+
+            locked = await call(client, "lock_plan", plan_id=plan_id)
+            assert locked["id"] == plan_id and locked["status"] == "LOCKED" and locked["locked_at"]
+            for tool, payload, message in (
+                ("delete_draft", {"plan_id": plan_id}, "Only a Strategy Draft can be deleted"),
+                ("submit_plan_draft", {**DRAFT, "draft_id": plan_id}, "Only a Strategy Draft can be edited"),
+            ):
+                error = await client.call_tool(tool, payload)
+                assert error.isError and message in error.content[0].text
+            assert (await call(client, "list_plans", symbol=NEW, status="LOCKED"))["result"] == [locked]
+
+            before = utc_now()
+            bought = await call(
+                client, "record_execution", symbol=NEW, side="BUY", price=10, quantity=100,
+                name="Candidate", track="A", fee=4, plan_id=plan_id, notes="Entry",
+            )
+            buy = bought["execution"]
+            assert before <= datetime.fromisoformat(buy["executed_at"]) <= utc_now()
+            assert (buy["plan_id"], buy["source"], buy["notes"]) == (plan_id, "MANUAL", "Entry")
+            assert (bought["holding"]["shares"], bought["holding"]["avg_cost"]) == pytest.approx((100, 10.04))
+            assert bought["holding"]["plan_id"] == plan_id
+            plans = await call(client, "list_plans", symbol=NEW, status="ACTIVE")
+            assert [plan["id"] for plan in plans["result"]] == [plan_id]
+
+            partial = await call(
+                client, "record_execution", symbol=NEW, side="SELL", price=12, quantity=40,
+                fee=2, tax=1, exit_reason="RELIEF", executed_at=buy["executed_at"],
+            )
+            sell = partial["execution"]
+            assert sell["executed_at"] == buy["executed_at"] and sell["plan_id"] == plan_id
+            assert partial["holding"]["shares"] == 60
+            review = await call(client, "get_review_context", symbol=NEW, track="A")
+            assert review["tracks"]["A"]["realized_pnl"] == pytest.approx(75.4)
+            assert (await call(client, "list_plans", symbol=NEW))["result"][0]["status"] == "ACTIVE"
+
+            rows = await call(client, "list_executions", symbol=NEW, track="A")
+            assert rows["result"] == [sell, buy]
+            assert (await call(client, "list_executions", symbol=NEW, limit=1))["result"] == [sell]
+            assert (await call(client, "list_executions", symbol=NEW, track="B"))["result"] == []
+
+            corrected = await call(
+                client, "update_execution", execution_id=sell["id"], price=11, quantity=50, notes="Corrected fill",
+            )
+            assert corrected["execution"] == {**sell, "price": 11, "quantity": 50, "notes": "Corrected fill"}
+            assert corrected["holding"]["shares"] == 50
+            final = await call(
+                client, "record_execution", symbol=NEW, side="SELL", price=13, quantity=50, exit_reason="CORE_EXIT",
+            )
+            assert final["holding"] is None
+            plans = await call(client, "list_plans", symbol=NEW, status="CLOSED")
+            assert [plan["id"] for plan in plans["result"]] == [plan_id]
+            review = await call(client, "get_review_context", symbol=NEW, track="A")
+            assert review["tracks"]["A"]["realized_pnl"] == pytest.approx(193)
+
+            final_id = final["execution"]["id"]
+            removed = await call(client, "delete_execution", execution_id=final_id, reason="Duplicate entry")
+            assert removed == {"deleted_execution_id": final_id, "status": "DELETED"}
+            rows = await call(client, "list_executions", symbol=NEW)
+            assert rows["result"] == [corrected["execution"], buy]
+            review = await call(client, "get_review_context", symbol=NEW, track="A")
+            assert review["tracks"]["A"]["realized_pnl"] == pytest.approx(45)
+            assert review["tracks"]["A"]["holdings"] == [corrected["holding"]]
+            plans = await call(client, "list_plans", symbol=NEW, status="ACTIVE")
+            assert [plan["id"] for plan in plans["result"]] == [plan_id]
+
+    asyncio.run(round_trip())
+
+
+def test_mcp_revise_and_close_plan_round_trips(setup):
+    _, provider, sessions = setup
+    server = create_mcp_server(sessions, lambda client: provider)
+
+    async def round_trip():
+        async with create_connected_server_and_client_session(server) as client:
+            active, = (await call(client, "list_plans", symbol=A, status="ACTIVE"))["result"]
+            replacement = await call(
+                client, "submit_plan_draft", **{**DRAFT, "symbol": A, "stop_loss_price": 9},
+                core_exit_rule_text="Exit on trend breakdown",
+            )
+            reason = "Raise the stop-loss price"
+            revised = await call(client, "revise_plan", live_plan_id=active["id"], draft_id=replacement["id"], reason=reason)
+            assert (revised["id"], revised["status"], revised["stop_loss_price"]) == (replacement["id"], "ACTIVE", 9)
+            closed = await call(client, "list_plans", symbol=A, status="CLOSED")
+            assert active["id"] in {plan["id"] for plan in closed["result"]}
+            with sessions() as db:
+                revision = db.scalar(select(PlanRevision).where(PlanRevision.replacement_plan_id == revised["id"]))
+                assert (revision.replaced_plan_id, revision.reason) == (active["id"], reason)
+
+            rejected = await client.call_tool("close_plan", {"plan_id": revised["id"], "force": False})
+            assert rejected.isError and "Open holding exists" in rejected.content[0].text
+            assert (await call(client, "list_plans", symbol=A, status="ACTIVE"))["result"] == [revised]
+            closed = await call(client, "close_plan", plan_id=revised["id"], force=True)
+            assert (closed["id"], closed["status"]) == (revised["id"], "CLOSED")
+            assert (await call(client, "list_plans", symbol=A, status="ACTIVE"))["result"] == []
+            review = await call(client, "get_review_context", symbol=A, track="A")
+            holding, = review["tracks"]["A"]["holdings"]
+            assert holding["shares"] == 100 and holding["needs_remedy_plan"] is True
+
+    asyncio.run(round_trip())
+
+
+def test_mcp_plan_and_ledger_tool_validation(setup):
+    _, provider, sessions = setup
+    server = create_mcp_server(sessions, lambda client: provider)
+
+    async def validate():
+        async with create_connected_server_and_client_session(server) as client:
+            initial = (await call(client, "list_executions"))["result"]
+            buy = {"symbol": NEW, "side": "BUY", "price": 10, "quantity": 100}
+            for tool, payload, invalid_field in (
+                ("list_plans", {"status": "UNKNOWN"}, "status"),
+                ("list_executions", {"limit": 0}, "limit"),
+                ("list_executions", {"limit": -1}, "limit"),
+                ("record_execution", {**buy, "side": "HOLD"}, "side"),
+                ("record_execution", {**buy, "executed_at": "invalid"}, "executed_at"),
+                ("record_execution", {**buy, "quantity": 0}, "quantity"),
+                ("update_execution", {"execution_id": initial[0]["id"], "fee": -1}, "fee"),
+            ):
+                error = await client.call_tool(tool, payload)
+                assert error.isError and invalid_field in error.content[0].text
+            assert (await call(client, "list_executions"))["result"] == initial
+
+    asyncio.run(validate())
 
 
 def test_mcp_review_and_strategy_round_trips(setup):

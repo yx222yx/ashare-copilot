@@ -11,4 +11,4 @@ We chose to keep deterministic system code strictly focused on watchlists, plan 
 
 ## Consequences
 
-- Contributors should not add hardcoded stock-picking formulas or automated order logic; AI consumes structured `ContextBuilder` facts on demand and writes back only analyses or `Strategy Draft` records.
+- Contributors should not add hardcoded stock-picking formulas or automated broker-order logic; AI consumes structured `ContextBuilder` facts on demand and manages analyses, plans, watchlists, reviews, and local `Trade Ledger` records through sanctioned MCP/REST guardrails.
