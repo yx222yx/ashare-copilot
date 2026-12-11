@@ -4,7 +4,7 @@
 
 - **Domain Language**: Always read `CONTEXT.md` and relevant ADRs under `docs/adr/` before implementing or modifying features. Use canonical glossary terms and avoid terms listed under `_Avoid_`.
 - **Public Repo Privacy**: Never commit `.env`, API keys, SQLite databases (`data/`), broker statements (`imports/`), exported reports (`exports/`), or logs (`logs/`).
-- **Human-in-the-Loop**: This system never integrates with live broker auto-trading APIs. Built-in AI and external Agents may only write analysis notes, watchlist items, and `Strategy Draft` records; locking a plan or placing a real order is always done manually by the user.
+- **No Live Broker Auto-Trading**: This system never integrates with live broker auto-trading APIs; real-world broker orders are always placed manually by the user. Agents may directly manage local records via MCP/REST (`Strategy Draft`, `Locked Plan`, plan revision/closure, `Watchlist Pool`, `Trade Ledger` executions, analyses, briefs, and reviews) when requested by the user.
 
 ## Role Split (Antigravity + Codex)
 
@@ -30,3 +30,7 @@ Canonical five-role triage vocabulary (`needs-triage`, `needs-info`, `ready-for-
 ### Domain docs
 
 Single-context layout (`CONTEXT.md` + `docs/adr/` at repo root). See `docs/agents/domain.md`.
+
+### Volume-price & pattern learning
+
+Mandatory daily K-line structure, stock-specific volume-price baseline, and cross-market context analysis before judging trades, plus an iterative review-to-backtest-to-template learning loop. See `docs/agents/volume-price-learning.md`.
